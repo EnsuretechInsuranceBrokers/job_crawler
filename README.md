@@ -326,6 +326,24 @@ manual step is a one-minute upload.
 
 Expect the manual share to shrink over the first week as your `answers:` grow.
 
+### Emailed security codes (optional)
+
+Some forms (Greenhouse especially) email you a code after you press Submit and wait
+until it is typed in. The bot can read that code from your mailbox and finish the
+application itself:
+
+1. Gmail: turn on 2-Step Verification, then create an **app password**
+   (Google Account → Security → App passwords). It is a 16-letter password for this
+   one use, separate from your real password, and you can revoke it any time.
+2. In the repository: Settings → Secrets and variables → Actions → New secret:
+   `JOBBOT_IMAP_USER` = your Gmail address, `JOBBOT_IMAP_PASSWORD` = the app password.
+
+The mailbox is opened read-only; only recent messages from the form's sender are read;
+nothing is deleted or marked as read; the code and the messages are never logged.
+Pull-request previews never get these secrets. Without them, such applications wait for
+you as before (`python -m jobbot.finish`). This only confirms that you own the email
+address you applied with - a CAPTCHA still stops for you.
+
 ## Privacy in a public repo
 
 - Your resume, search criteria and answers exist only encrypted (`profile.enc`) or in the `PROFILE_YAML` secret.
