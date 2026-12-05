@@ -445,7 +445,7 @@ def date_answer(answer, today=None):
     import datetime
     today = today or datetime.date.today()
     a = norm(answer)
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d %B %Y", "%B %d %Y"):
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d %B %Y", "%B %d %Y", "%B %Y", "%b %Y"):  # "August 2025" -> 1 Aug
         try:
             return datetime.datetime.strptime(answer.strip(), fmt).date()
         except ValueError:
@@ -747,6 +747,23 @@ class FormFiller:
         return [f["label"] or f"(unlabelled {f['kind']})" for f in open_fields]
 
 
+def finish_with_emailed_code(page, job, since):
+    """The form wants the code it emailed: read it from the user's mailbox (opt-in), type it in and
+    submit again. True when the code went in and the form was submitted again."""
+    from . import mailcode
+    if not mailcode.configured():
+        return False
+    code = mailcode.fetch_code(since, getattr(job, "company", None))
+    if not code or not mailcode.enter_code(page, code):
+        detail("emailed security code: " + ("not found in the mailbox" if not code else "no field to type it into"))
+        return False
+    again = page.get_by_role("button", name=re.compile(r"submit|verify|confirm|continue", re.I))
+    if again.count():
+        again.last.click(timeout=10000)
+    detail("emailed security code entered")
+    return True
+
+
 def _captcha(page):
     for frame in page.locator(CAPTCHA_SEL).all():
         try:
@@ -827,15 +844,21 @@ def _apply(context, job, profile, resume_pdf, cfg, llm, dry_run, url, cover, sho
             return Outcome("dry_run_ok", f"form complete ({filler.filled} fields); would submit", llm_answers=filler.llm_used)
 
         before_url, had_confirm = page.url, bool(CONFIRM.search(_text(page)))
+        submitted_at = time.time()
         submit.last.click(timeout=10000)
         deadline = time.time() + 30
+        code_tried = False
         while time.time() < deadline:
             page.wait_for_timeout(1500)
             if _captcha(page):
                 return Outcome("captcha", "CAPTCHA challenge after pressing submit", llm_answers=filler.llm_used)
             body = _text(page)
-            if VERIFY.search(body):
-                return Outcome("verification", "site asked for an emailed verification code", llm_answers=filler.llm_used)
+            if VERIFY.search(body) and not CONFIRM.search(body):
+                if code_tried or not finish_with_emailed_code(page, job, submitted_at):
+                    return Outcome("verification", "site asked for an emailed verification code", llm_answers=filler.llm_used)
+                code_tried = True
+                deadline = time.time() + 30  # wait for the confirmation after the code
+                continue
             moved = page.url != before_url and re.search(r"confirm|thank|success|submitted", page.url, re.I)
             if moved or (CONFIRM.search(body) and not had_confirm):
                 return Outcome("submitted", "confirmation page seen", llm_answers=filler.llm_used)

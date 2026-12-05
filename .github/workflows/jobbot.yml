@@ -106,6 +106,9 @@ jobs:
           JOBBOT_DRY_RUN: ${{ (inputs.dry_run || github.event_name == 'pull_request') && '1' || '' }}
           # previews must not spend the AI provider's daily quota that the real runs need
           JOBBOT_LLM: ${{ github.event_name == 'pull_request' && 'off' || '' }}
+          # optional: read the security code an application emails you (Gmail app password; see README)
+          JOBBOT_IMAP_USER: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_IMAP_USER || '' }}
+          JOBBOT_IMAP_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_IMAP_PASSWORD || '' }}
         run: python -m jobbot ${{ github.event_name == 'pull_request' && '--limit 12' || '' }}
 
       - name: Save encrypted state

@@ -109,6 +109,11 @@ def run(args):
                 # "Apply yourself" packets use keyword tailoring unless asked otherwise: the free AI
                 # quota is small and is better spent on forms the bot can actually complete.
                 ai = llm if auto or acfg.get("ai_for_manual", False) else None
+                # With the user's own LaTeX resume (tailored only by bold) the model's bullet ordering is
+                # never used, so that call would only buy a cover letter. Free tiers give ~50 calls a day:
+                # keep them for the form questions that decide whether an application can be submitted.
+                if profile.get("resume_tex") and not acfg.get("ai_cover_letters", False):
+                    ai = None
                 tailored, used_llm = tailor(profile, job, ai)
                 job_dir = os.path.join(out_dir, f"{n:02d}_" + re.sub(r"\W+", "_", job.company)[:30])
                 os.makedirs(job_dir, exist_ok=True)
