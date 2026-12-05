@@ -1,4 +1,5 @@
 import json
+import re
 import os
 
 import pytest
@@ -627,7 +628,10 @@ def test_runs_share_one_daily_quota(tmp_path, monkeypatch):
     import yaml
     from jobbot.config import ROOT, load_config
     wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "jobbot.yml")))
-    assert len(wf[True]["schedule"][0]["cron"].split()[1].split(",")) >= 3
+    hours = wf[True]["schedule"][0]["cron"].split()[1]
+    m = re.fullmatch(r"(\d+)-(\d+)/(\d+)", hours)
+    slots = len(range(int(m.group(1)), int(m.group(2)) + 1, int(m.group(3)))) if m else len(hours.split(","))
+    assert slots >= 3
     assert "target_per_day" in load_config()["apply"]
 
 
@@ -999,3 +1003,28 @@ def test_hidden_checkbox_in_a_yes_no_pair_is_not_a_question(browser):
     fields = page.evaluate(SCAN_JS)
     assert [f["kind"] for f in fields] == ["buttons"] and fields[0]["filled"]
     page.close()
+
+
+def test_free_providers_from_the_environment_join_the_chain(monkeypatch):
+    from jobbot.llm import Chain, make_llm
+    for var in ("GITHUB_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "JOBBOT_LLM", "JOBBOT_GITHUB_MODELS"):
+        monkeypatch.delenv(var, raising=False)
+    profile = {"llm": {"provider": "openrouter", "api_key": "k"}}
+    assert not isinstance(make_llm({"enabled": True}, profile), Chain)       # nothing extra: unchanged
+    monkeypatch.setenv("GITHUB_TOKEN", "ghs_x")
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    chain = make_llm({"enabled": True}, profile)
+    assert [m.base for m in chain.members] == ["https://openrouter.ai/api/v1", "https://models.github.ai/inference",
+                                                "https://api.groq.com/openai/v1"]
+    gh = chain.members[1]
+    assert gh.key == "ghs_x" and gh.model == "openai/gpt-4.1-mini"
+    monkeypatch.setenv("JOBBOT_LLM", "off")                                   # previews still spend nothing
+    assert not make_llm({"enabled": True}, profile).enabled
+
+
+def test_chain_falls_through_to_the_next_free_provider(monkeypatch):
+    from jobbot.llm import Chain
+    chain = Chain({"enabled": True}, {"llm": [{"provider": "openrouter", "api_key": "a"}, {"provider": "groq", "api_key": "b"}]})
+    monkeypatch.setattr(chain.members[0], "ask", lambda *a, **k: None)        # out of quota today
+    monkeypatch.setattr(chain.members[1], "ask", lambda *a, **k: "answer")
+    assert chain.ask("s", "u") == "answer"

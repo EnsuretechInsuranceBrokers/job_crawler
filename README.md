@@ -326,6 +326,24 @@ manual step is a one-minute upload.
 
 Expect the manual share to shrink over the first week as your `answers:` grow.
 
+### Free AI, never billed
+
+Every free AI tier has a small daily limit (OpenRouter's free models: about 50 requests a
+day). The bot combines several free providers and moves to the next one when a provider's
+daily limit is used up:
+
+- **GitHub Models** - built in. Each run uses the token GitHub gives it (`models: read`),
+  so there is nothing to set up. It has its own daily limit and is never billed unless
+  the organization explicitly turns on paid usage.
+- **Gemini** (Google AI Studio) and **Groq** - optional, both free without a card. Create a
+  key and add it as a repository secret named `GEMINI_API_KEY` or `GROQ_API_KEY`; each
+  one adds its own daily allowance.
+
+The AI is used only where it decides whether an application can be sent: answering a
+form's open questions from your profile. With the LaTeX resume, cover letters use the
+template (set `apply.ai_cover_letters: true` to change that). Pull-request previews never
+use the AI.
+
 ### Emailed security codes (optional)
 
 Some forms (Greenhouse especially) email you a code after you press Submit and wait

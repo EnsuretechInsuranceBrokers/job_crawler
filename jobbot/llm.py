@@ -23,7 +23,14 @@ PROVIDERS = {
              lambda m: (("70b" in m) * 2 + ("versatile" in m), _version(m)) if "llama" in m and "guard" not in m else None),
     "openrouter": ("https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free",
                    lambda m: (("llama" in m) + ("70b" in m), _version(m)) if m.endswith(":free") else None),
+    # GitHub Models: free for every account within a daily request limit, called with the token
+    # GitHub gives each workflow run (permission `models: read`). It cannot be billed unless the
+    # organization turns on paid usage.
+    "github": ("https://models.github.ai/inference", "openai/gpt-4.1-mini", None),
 }
+# Free keys can also come from the environment (GitHub secrets), so no paid plan is ever needed:
+# every provider that has one joins the chain, and the day's limits add up.
+ENV_KEYS = {"github": "GITHUB_TOKEN", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 
 
 def _version(model):
@@ -35,8 +42,8 @@ class LLM:
         p = (profile or {}).get("llm") or {}
         base, default, self.rank = PROVIDERS.get(str(p.get("provider", "")).lower(), (None, None, None))
         self.base = str(p.get("base_url") or base or "").rstrip("/")
-        self.key = p.get("api_key")
-        self.model = p.get("model")
+        self.key = p.get("api_key") or os.environ.get(ENV_KEYS.get(str(p.get("provider", "")).lower(), ""), "") or None
+        self.model = p.get("model") or (default if base and not self.rank and not base.startswith("https://generativelanguage") else None)
         self.default = default
         self.enabled = bool(cfg.get("enabled", True) and self.base and self.key)
         self.failures = 0
@@ -218,7 +225,15 @@ def make_llm(cfg, profile):
         # Pull-request previews: free AI tiers have a small DAILY quota, and a preview per push
         # used it up before the real run (18 Nov: 0 of 99 jobs got AI help). Previews test forms, not the AI.
         return LLM(dict(cfg, enabled=False), profile)
-    return Chain(cfg, profile) if isinstance((profile or {}).get("llm"), list) else LLM(cfg, profile)
+    entries = (profile or {}).get("llm") or []
+    entries = list(entries) if isinstance(entries, list) else [entries]
+    have = {str(e.get("provider", "")).lower() for e in entries if isinstance(e, dict)}
+    for provider, var in ENV_KEYS.items():
+        if provider not in have and os.environ.get(var) and not (provider == "github" and os.environ.get("JOBBOT_GITHUB_MODELS") == "off"):
+            entries.append({"provider": provider})  # key read from the environment
+    if len(entries) > 1:
+        return Chain(cfg, dict(profile or {}, llm=entries))
+    return LLM(cfg, dict(profile or {}, llm=entries[0] if entries else {}))
 
 
 def _json_part(text):
