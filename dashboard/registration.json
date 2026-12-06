@@ -1,0 +1,9 @@
+{
+  "v": 2,
+  "kdf": "PBKDF2-SHA256",
+  "iterations": 600000,
+  "salt": "aVRPwVifClPc+oW7k3tEcA==",
+  "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMCj98V5r8kW203iGoOulDJKKk70arcy5ankLwZWDKr7ApZ84IWotTJflCEIiNW3XdRhrp9sTYY/l4pNLMMkEng==",
+  "private_key": "38OzrJQXgzfyeyvtSCBWpU63BUWqqoeUozbEXBAuW8edA4LxNp75m1Y8bNhLV6eYTrO92rFCAsNFrF2bna/58VXhyOMBg3TwsbwyCmAuPxYmgEXfjUnjotwPFvvG+jQ+M6QC3pBcbaue8MSYdiPAhBA3X2YCJN2J/wpch9R5zkgNWlo689QNWf2KM9m3+mCsggycp0koPGPggSYIGeAou1dSzhIoMw==",
+  "created": "2026-12-06T12:45:34.337Z"
+}
