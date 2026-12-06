@@ -174,6 +174,18 @@ def run(args):
     if util.VERBOSE:
         print(text, file=sys.stderr)
 
+    if not args.demo and os.environ.get("JOBBOT_SITE") == "1":
+        # The private dashboard on GitHub Pages: built before the files are zipped away.
+        from . import site
+        from .apply import apply_url
+        try:
+            site.build(results, state, profile, os.path.join(ROOT, "site"), site.load_registration(),
+                       run={"submitted": completed, "attempts": attempts, "today": done_today + completed if counted else completed,
+                            "target": daily if counted else target, "mode": "dry run" if dry else "live",
+                            "minutes": int((time.time() - started) / 60), "ai_calls": llm.calls, "ai_answered": llm.answered},
+                       apply_url=apply_url)
+        except Exception as e:  # noqa: BLE001 - the dashboard must never cost a run its results
+            log(f"dashboard not built: {type(e).__name__}")
     if not args.demo:
         report.encrypt_zip(out_dir, profile["state_key"])
         if notify.daily_log(profile, results, dry, sum(1 for r in results if r[3]), state, quota=(done_today + completed if counted else completed, daily if counted else target, attempts),

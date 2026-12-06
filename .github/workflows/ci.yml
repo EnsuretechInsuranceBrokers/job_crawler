@@ -23,6 +23,8 @@ jobs:
           pip install -q -r requirements.txt pytest
           playwright install chromium   # runner image already has the system libraries; no apt needed
       - run: python -m pytest -q
+      - name: Type-check the dashboard script (TypeScript, strict)
+        run: npx --yes -p typescript@5.6.3 tsc -p jobbot/site_static
 
   live-demo:
     # Canary against the real job boards using the fake example profile.

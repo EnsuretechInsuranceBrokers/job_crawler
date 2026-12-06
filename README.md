@@ -326,6 +326,39 @@ manual step is a one-minute upload.
 
 Expect the manual share to shrink over the first week as your `answers:` grow.
 
+### Private dashboard (GitHub Pages)
+
+Each run publishes its postings to a password-protected page: posting and apply links,
+the tailored resume and cover letter (view, download or copy), the questions that stopped
+a form, a screenshot of where it stopped, and everything still waiting on you from the
+last 14 days. Each run replaces it, so nothing piles up and you never need to clone the
+repository or download artifacts.
+
+GitHub Pages has no server and cannot keep accounts, so everything is **encrypted** and
+decrypted only in your browser. Your account is a key pair created in the browser the first
+time you open the site; its private half is locked with your username and password
+(PBKDF2-SHA256, 600,000 iterations). Each run encrypts its data (AES-256-GCM) for that key.
+Visitors without the password see a sign-in box and unreadable files.
+
+One-time setup:
+
+1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+2. Open the site after the next run. The first visit asks you to **create your account**
+   (username + password), then opens GitHub with a pre-filled file
+   `dashboard/registration.json` - press **Commit changes**. The file holds nothing readable.
+   Only someone who can write to the repository can register, and once the file exists the
+   site offers sign-in only; to start over, delete that file.
+3. For the address `https://<owner>.github.io/jobbot`, rename the repository to `jobbot`
+   (Settings → General). Under its current name it is `https://<owner>.github.io/job_crawler`.
+
+The daily-log issue and the encrypted report artifact work as before; the dashboard is an
+extra, so nothing needs downloading.
+
+Extras: "remember this device" (30 days, the key is stored so it can't be read back),
+auto-lock after 30 idle minutes, search, status filters, sort, "mark done", CSV export,
+light/dark theme, works on phones and can be added to the home screen, and keyboard
+shortcuts (press `?`).
+
 ### Free AI, never billed
 
 Every free AI tier has a small daily limit (OpenRouter's free models: about 50 requests a
