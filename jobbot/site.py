@@ -1,16 +1,21 @@
 """The private dashboard on GitHub Pages: each run's postings, tailored resumes and cover
-letters, readable only with your password.
+letters, readable only by the user who registered.
 
-GitHub Pages serves static files and cannot ask for a password, so everything is encrypted
-here and decrypted in the browser:
+GitHub Pages serves static files and cannot keep accounts, so:
 
-- key  = PBKDF2-HMAC-SHA256(password, salt, 600 000 iterations)  (OWASP 2023 guidance)
-- blob = 12-byte nonce || AES-256-GCM(ciphertext + tag), with the blob's name as associated
-         data, so a file cannot be swapped for another one.
+1. Registration (once, in the browser, jobbot/site_static/app.js): the browser creates an
+   ECDH P-256 key pair and locks the private key with PBKDF2-SHA256(username + password,
+   600 000 iterations) -> AES-256-GCM. The resulting registration file (public key, locked
+   private key, salt) holds nothing readable and is committed to the repository at
+   dashboard/registration.json - only someone who can write to the repository can register,
+   and once the file exists the site offers sign-in only.
+2. Each run (here): a random content key encrypts the manifest and every file (AES-256-GCM,
+   12-byte nonce || ciphertext+tag, the blob's path as associated data). The content key is
+   wrapped for the registered public key with ECDH (fresh ephemeral key) + HKDF-SHA256.
+3. Sign-in: the browser unlocks the private key with the username and password, unwraps the
+   content key and decrypts. Nothing secret is stored by the bot; no password secret is needed.
 
-The salt is random and kept in the bot's encrypted memory, so a browser that chose "remember
-me" stays signed in from run to run. Without JOBBOT_SITE_PASSWORD nothing is built, so the site
-is never published unencrypted. Each run replaces the whole site.
+Before registration the site is published without any data. Each run replaces the whole site.
 """
 import base64
 import datetime as dt
@@ -22,15 +27,19 @@ import secrets
 import shutil
 import time
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .util import log
 
 STATIC = os.path.join(os.path.dirname(__file__), "site_static")
+REGISTRATION = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dashboard", "registration.json")
 ITERATIONS = 600_000
-FORMAT = 1
+FORMAT = 2
+HKDF_INFO = b"jobbot dashboard v2"
 # Stopped applications that still need you, listed (links only) for this many days
 WAITING_DAYS = 14
 WAITING = ("verification", "captcha", "needs_answers", "manual", "unconfirmed", "rejected", "error")
@@ -42,9 +51,31 @@ STATUS_LABEL = {
 }
 
 
-def derive_key(password, salt, iterations=ITERATIONS):
+def derive_key(secret, salt, iterations=ITERATIONS):
+    """PBKDF2-SHA256 -> 32 bytes (the browser's registration uses the same for the private key)."""
     kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
-    return kdf.derive(password.encode("utf-8"))
+    return kdf.derive(secret.encode("utf-8"))
+
+
+def load_registration(path=REGISTRATION):
+    """The committed registration (public key etc.), or None before the user registers."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            reg = json.load(fh)
+        serialization.load_der_public_key(base64.b64decode(reg["public_key"]))
+        return reg
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def wrap_for(reg, content_key):
+    """Wrap the run's content key for the registered public key: ECDH (ephemeral) + HKDF + AES-GCM."""
+    user_pub = serialization.load_der_public_key(base64.b64decode(reg["public_key"]))
+    eph = ec.generate_private_key(ec.SECP256R1())
+    epk = eph.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    shared = eph.exchange(ec.ECDH(), user_pub)
+    kek = HKDF(algorithm=hashes.SHA256(), length=32, salt=epk, info=HKDF_INFO).derive(shared)
+    return {"epk": base64.b64encode(epk).decode(), "wrapped": base64.b64encode(seal(kek, "content-key", content_key)).decode()}
 
 
 def seal(key, name, data):
@@ -74,23 +105,21 @@ def _file_entry(key, out, path, label, mime):
     return {"blob": name, "name": label, "type": mime, "size": len(raw)}
 
 
-def build(results, state, profile, out, password, run=None, apply_url=None):
-    """Write the encrypted site to `out` (replacing it). results: (job, outcome, pdf, used_llm)."""
-    if not password:
-        log("dashboard: JOBBOT_SITE_PASSWORD is not set - not built")
-        return False
-    salt_b64 = state.meta.get("site_salt") if state is not None else None
-    if not salt_b64:
-        salt_b64 = base64.b64encode(secrets.token_bytes(16)).decode()
-        if state is not None:
-            state.meta["site_salt"] = salt_b64
-    salt = base64.b64decode(salt_b64)
-    key = derive_key(password, salt)
-
+def build(results, state, profile, out, registration=None, run=None, apply_url=None, repo=None):
+    """Write the site to `out` (replacing it). results: (job, outcome, pdf, used_llm).
+    Without a registration only the sign-up page is published - never any data."""
+    repo = repo or os.environ.get("GITHUB_REPOSITORY", "")
     shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(STATIC, out, ignore=shutil.ignore_patterns("tsconfig.json", "*.md"))
     os.makedirs(os.path.join(out, "data", "f"), exist_ok=True)
     open(os.path.join(out, ".nojekyll"), "w").close()
+    public = {"format": FORMAT, "repo": repo, "branch": "main", "registration_path": "dashboard/registration.json"}
+    if not registration:
+        with open(os.path.join(out, "data", "meta.json"), "w") as fh:
+            json.dump(dict(public, registered=False), fh)
+        log("dashboard: not registered yet - published the sign-up page only")
+        return True
+    key = secrets.token_bytes(32)  # this run's content key
 
     person = re.sub(r"\W+", "_", profile.get("name", "")).strip("_") or "Resume"
     jobs = []
@@ -145,9 +174,9 @@ def build(results, state, profile, out, password, run=None, apply_url=None):
     }
     with open(os.path.join(out, "data", "manifest.bin"), "wb") as fh:
         fh.write(seal(key, "manifest.bin", json.dumps(manifest, ensure_ascii=False).encode("utf-8")))
-    # Public: only what the browser needs to derive the key - no names, counts or dates.
+    # Public: only what the browser needs to unlock - no names, counts or dates.
+    reg_public = {k: registration[k] for k in ("kdf", "iterations", "salt", "private_key", "public_key") if k in registration}
     with open(os.path.join(out, "data", "meta.json"), "w") as fh:
-        json.dump({"format": FORMAT, "kdf": "PBKDF2-SHA256", "iterations": ITERATIONS, "salt": salt_b64,
-                   "cipher": "AES-256-GCM", "build": secrets.token_hex(4)}, fh)
+        json.dump(dict(public, registered=True, registration=reg_public, **wrap_for(registration, key)), fh)
     log(f"dashboard: {len(jobs)} postings, {len(waiting)} waiting on you, encrypted")
     return True

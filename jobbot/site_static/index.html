@@ -18,20 +18,57 @@
 <body>
   <a class="skip" href="#list">Skip to applications</a>
 
-  <!-- Sign-in: everything below is encrypted until the password unlocks it in this browser -->
+  <!-- First visit: create the account (registration happens in this browser, saved to the repository) -->
+  <main id="register" class="lock" hidden>
+    <form id="register-form" class="lock-card" autocomplete="on">
+      <img src="icon.svg" alt="" width="56" height="56">
+      <h1>Create your account</h1>
+      <p class="muted">Choose a username and password for this dashboard. They are set once: after you save the
+        registration to GitHub, the site only offers sign-in.</p>
+      <label for="reg-user">Username</label>
+      <input id="reg-user" name="username" autocomplete="username" required minlength="3" maxlength="64" autocapitalize="none" spellcheck="false">
+      <label for="reg-pass">Password <span class="muted">(at least 12 characters)</span></label>
+      <div class="pw">
+        <input id="reg-pass" name="new-password" type="password" autocomplete="new-password" required minlength="12">
+        <button type="button" class="ghost pw-toggle" data-for="reg-pass" aria-label="Show password" aria-pressed="false">Show</button>
+      </div>
+      <meter id="reg-strength" min="0" max="4" low="2" high="3" optimum="4" value="0" aria-label="Password strength"></meter>
+      <label for="reg-pass2">Repeat password</label>
+      <input id="reg-pass2" type="password" autocomplete="new-password" required minlength="12">
+      <button type="submit" id="reg-create" class="primary">Create account</button>
+      <p id="reg-error" class="error" role="alert" hidden></p>
+    </form>
+    <section id="register-save" class="lock-card" hidden>
+      <img src="icon.svg" alt="" width="56" height="56">
+      <h1>One last step: save it</h1>
+      <p>Your account exists only in this browser until it is saved to the repository. The file holds no readable
+        secret - your password never leaves this page.</p>
+      <a id="reg-github" class="button primary" target="_blank" rel="noopener">Save to GitHub (commit the file)</a>
+      <p class="muted small">GitHub opens a pre-filled new file <code id="reg-path"></code>; press <strong>Commit changes</strong>.
+        Only someone who can write to the repository can do this. The dashboard fills in after the bot's next run.</p>
+      <details><summary>Or copy the file yourself</summary>
+        <textarea id="reg-code" readonly rows="6" aria-label="Registration file"></textarea>
+        <div class="actions"><button type="button" id="reg-copy">Copy</button>
+          <button type="button" id="reg-download" class="ghost">Download</button></div>
+      </details>
+    </section>
+  </main>
+
+  <!-- Sign-in: everything below is encrypted until the account unlocks it in this browser -->
   <main id="lock" class="lock" hidden>
     <form id="lock-form" class="lock-card" autocomplete="on">
       <img src="icon.svg" alt="" width="56" height="56">
       <h1>jobbot</h1>
       <p class="muted">Your applications, resumes and cover letters. Encrypted; unlocked only in this browser.</p>
-      <input type="text" name="username" autocomplete="username" value="jobbot" hidden>
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required autocapitalize="none" spellcheck="false">
       <label for="password">Password</label>
       <div class="pw">
-        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-        <button type="button" id="pw-toggle" class="ghost" aria-label="Show password" aria-pressed="false">Show</button>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="button" class="ghost pw-toggle" data-for="password" aria-label="Show password" aria-pressed="false">Show</button>
       </div>
       <label class="check"><input type="checkbox" id="remember"> Remember this device for 30 days</label>
-      <button type="submit" id="unlock" class="primary">Unlock</button>
+      <button type="submit" id="unlock" class="primary">Sign in</button>
       <p id="lock-error" class="error" role="alert" hidden></p>
     </form>
   </main>

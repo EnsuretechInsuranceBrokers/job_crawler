@@ -334,17 +334,25 @@ a form, a screenshot of where it stopped, and everything still waiting on you fr
 last 14 days. Each run replaces it, so nothing piles up and you never need to clone the
 repository or download artifacts.
 
-GitHub Pages cannot ask for a password, so everything is **encrypted** (AES-256-GCM, key
-from your password via PBKDF2-SHA256 with 600,000 iterations) and decrypted only in your
-browser. Visitors without the password see a sign-in box and unreadable files.
+GitHub Pages has no server and cannot keep accounts, so everything is **encrypted** and
+decrypted only in your browser. Your account is a key pair created in the browser the first
+time you open the site; its private half is locked with your username and password
+(PBKDF2-SHA256, 600,000 iterations). Each run encrypts its data (AES-256-GCM) for that key.
+Visitors without the password see a sign-in box and unreadable files.
 
 One-time setup:
 
 1. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
-2. Settings → Secrets and variables → Actions → New secret `JOBBOT_SITE_PASSWORD`:
-   a long passphrase only you know. Without it nothing is published.
+2. Open the site after the next run. The first visit asks you to **create your account**
+   (username + password), then opens GitHub with a pre-filled file
+   `dashboard/registration.json` - press **Commit changes**. The file holds nothing readable.
+   Only someone who can write to the repository can register, and once the file exists the
+   site offers sign-in only; to start over, delete that file.
 3. For the address `https://<owner>.github.io/jobbot`, rename the repository to `jobbot`
    (Settings → General). Under its current name it is `https://<owner>.github.io/job_crawler`.
+
+The daily-log issue and the encrypted report artifact work as before; the dashboard is an
+extra, so nothing needs downloading.
 
 Extras: "remember this device" (30 days, the key is stored so it can't be read back),
 auto-lock after 30 idle minutes, search, status filters, sort, "mark done", CSV export,

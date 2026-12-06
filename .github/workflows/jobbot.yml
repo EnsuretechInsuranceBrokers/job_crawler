@@ -118,8 +118,8 @@ jobs:
           # optional free AI keys (no card needed); every one present adds its daily allowance
           GEMINI_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GEMINI_API_KEY || '' }}
           GROQ_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GROQ_API_KEY || '' }}
-          # the private dashboard on GitHub Pages is encrypted with this; without it nothing is published
-          JOBBOT_SITE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_SITE_PASSWORD || '' }}
+          # build the private dashboard (encrypted for the registered user; sign-up page until then)
+          JOBBOT_SITE: ${{ github.event_name != 'pull_request' && '1' || '' }}
         run: python -m jobbot ${{ github.event_name == 'pull_request' && '--limit 12' || '' }}
 
       - name: Save encrypted state
@@ -139,7 +139,7 @@ jobs:
 
       - name: Package the dashboard
         id: site
-        # Only ever the encrypted build from jobbot/site.py; previews never get the password, so never build.
+        # Only ever the build from jobbot/site.py: encrypted data, or the sign-up page before registration.
         if: always() && github.event_name != 'pull_request' && hashFiles('site/data/meta.json') != ''
         run: echo "built=true" >> "$GITHUB_OUTPUT"
 
@@ -156,7 +156,7 @@ jobs:
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/jobbot.yml/enable"
 
   # Publishes the dashboard (each run replaces it): https://<owner>.github.io/<repository>/
-  # One-time setup: Settings -> Pages -> Source: "GitHub Actions"; secret JOBBOT_SITE_PASSWORD.
+  # One-time setup: Settings -> Pages -> Source: "GitHub Actions"; then register on the site.
   dashboard:
     needs: run
     if: always() && needs.run.outputs.site == 'true'

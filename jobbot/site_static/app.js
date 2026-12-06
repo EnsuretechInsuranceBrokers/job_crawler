@@ -1,14 +1,20 @@
 // @ts-check
 /**
- * jobbot dashboard. Everything under data/ is encrypted by the bot (jobbot/site.py):
- *   key  = PBKDF2-SHA256(password, salt, iterations) -> AES-256-GCM
- *   blob = 12-byte nonce || ciphertext+tag, with the blob's path as additional data.
- * The password never leaves this page; the derived key is non-extractable and, with
- * "remember me", kept in this browser's IndexedDB (it can be used, never read back).
+ * jobbot dashboard (see jobbot/site.py for the other half).
+ *
+ * Registration, once: an ECDH P-256 key pair is created here; the private key is locked with
+ * PBKDF2-SHA256(username + password) -> AES-256-GCM and saved, with the public key, to the
+ * repository as dashboard/registration.json. The password never leaves this page.
+ * Each run the bot encrypts everything with a fresh content key and wraps that key for the
+ * public key (ECDH + HKDF-SHA256). Signing in unlocks the private key, unwraps the content key
+ * and decrypts blob = 12-byte nonce || AES-GCM(ciphertext+tag), the blob's path as additional data.
+ * With "remember me" the unlocked private key is kept in IndexedDB as a non-extractable key.
  */
 
 /**
- * @typedef {{format:number, kdf:string, iterations:number, salt:string, cipher:string, build:string}} Meta
+ * @typedef {{v:number, kdf:string, iterations:number, salt:string, public_key:string, private_key:string, created?:string}} Registration
+ * @typedef {{format:number, repo:string, branch:string, registration_path:string, registered:boolean,
+ *            registration?:Registration, epk?:string, wrapped?:string}} Meta
  * @typedef {{blob:string, name:string, type:string, size:number}} FileRef
  * @typedef {{resume:FileRef|null, letter:FileRef|null, screenshot:FileRef|null}} Files
  * @typedef {{id:string, company:string, title:string, location:string, remote:boolean, source:string,
@@ -21,6 +27,8 @@
  */
 
 const REMEMBER_DAYS = 30;
+const ITERATIONS = 600000;
+const HKDF_INFO = "jobbot dashboard v2";
 const IDLE_LOCK_MINUTES = 30;
 const NEEDS_YOU = ["verification", "captcha", "needs_answers", "manual", "unconfirmed", "rejected", "error"];
 const ORDER = ["needs_answers", "verification", "captcha", "manual", "unconfirmed", "rejected", "error",
@@ -65,7 +73,7 @@ function db() {
   });
 }
 
-/** @param {string} salt @param {CryptoKey|null} key */
+/** @param {string} salt identifies the account (its public key) @param {CryptoKey|null} key */
 async function rememberKey(salt, key) {
   const d = await db();
   if (!d) return;
@@ -96,13 +104,61 @@ async function recalledKey(salt) {
 
 /** @param {string} b64 */
 const b64bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+/** @param {ArrayBuffer|Uint8Array} buf */
+const bytesB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+/** @param {number} n */
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+const EC = { name: "ECDH", namedCurve: "P-256" };
+const PRIV_AAD = enc.encode("jobbot-private-key");
 
-/** @param {string} password @param {Meta} meta @returns {Promise<CryptoKey>} */
-async function deriveKey(password, meta) {
-  const base = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt: b64bytes(meta.salt), iterations: meta.iterations },
-    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+/** Username is case-insensitive and part of the key: a wrong username fails like a wrong password.
+ * @param {string} user @param {string} password */
+const secretOf = (user, password) => `${user.trim().toLowerCase()}\n${password}`;
+
+/** @param {string} user @param {string} password @param {Uint8Array} salt @param {number} iterations @param {KeyUsage[]} use */
+async function passwordKey(user, password, salt, iterations, use) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(secretOf(user, password)), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    base, { name: "AES-GCM", length: 256 }, false, use);
+}
+
+/** Create the account: a key pair whose private half only this username + password can unlock.
+ * @param {string} user @param {string} password @returns {Promise<Registration>} */
+async function register(user, password) {
+  const pair = /** @type {CryptoKeyPair} */ (await crypto.subtle.generateKey(EC, true, ["deriveBits"]));
+  const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+  const pkcs8 = await crypto.subtle.exportKey("pkcs8", pair.privateKey);
+  const salt = random(16), iv = random(12);
+  const kek = await passwordKey(user, password, salt, ITERATIONS, ["encrypt"]);
+  const locked = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: PRIV_AAD }, kek, pkcs8));
+  const sealed = new Uint8Array(12 + locked.length);
+  sealed.set(iv); sealed.set(locked, 12);
+  return { v: 2, kdf: "PBKDF2-SHA256", iterations: ITERATIONS, salt: bytesB64(salt), public_key: bytesB64(spki),
+           private_key: bytesB64(sealed), created: new Date().toISOString() };
+}
+
+/** Unlock the private key (throws on a wrong username or password).
+ * @param {string} user @param {string} password @param {Registration} reg @returns {Promise<CryptoKey>} */
+async function unlockPrivate(user, password, reg) {
+  const kek = await passwordKey(user, password, b64bytes(reg.salt), reg.iterations, ["decrypt"]);
+  const sealed = b64bytes(reg.private_key);
+  const pkcs8 = await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.slice(0, 12), additionalData: PRIV_AAD }, kek, sealed.slice(12));
+  return crypto.subtle.importKey("pkcs8", pkcs8, EC, false, ["deriveBits"]);
+}
+
+/** This run's content key, unwrapped with the private key. @param {CryptoKey} priv @param {Meta} meta */
+async function contentKey(priv, meta) {
+  if (!meta.epk || !meta.wrapped) throw new Error("no data yet");
+  const epkRaw = b64bytes(meta.epk);
+  const epk = await crypto.subtle.importKey("raw", epkRaw, EC, false, []);
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: epk }, priv, 256);
+  const hk = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  const kek = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: epkRaw, info: enc.encode(HKDF_INFO) },
+    hk, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  const wrapped = b64bytes(meta.wrapped);
+  const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: wrapped.slice(0, 12), additionalData: enc.encode("content-key") },
+    kek, wrapped.slice(12));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
 }
 
 /** Fetch data/<name> and decrypt it. @param {CryptoKey} key @param {string} name @returns {Promise<ArrayBuffer>} */
@@ -365,12 +421,14 @@ function render() {
 
 /* ---------------------------------------------------------------- unlock / lock */
 
-/** @param {CryptoKey} key */
-async function unlockWith(key) {
+/** Open this run's data with the account's private key. @param {CryptoKey} priv */
+async function unlockWith(priv) {
+  const key = await contentKey(priv, /** @type {Meta} */ (S.meta));
   const raw = await openBlob(key, "manifest.bin");  // throws on a wrong key (GCM tag mismatch)
   S.key = key;
   S.data = /** @type {Manifest} */ (JSON.parse(new TextDecoder().decode(raw)));
   $("lock").hidden = true;
+  $("register").hidden = true;
   $("app").hidden = false;
   /** @type {HTMLInputElement} */ ($("search")).value = S.query;
   /** @type {HTMLSelectElement} */ ($("sort")).value = S.sort;
@@ -387,7 +445,8 @@ function lock() {
   $("app").hidden = true;
   $("lock").hidden = false;
   /** @type {HTMLInputElement} */ ($("password")).value = "";
-  /** @type {HTMLInputElement} */ ($("password")).focus();
+  const user = /** @type {HTMLInputElement} */ ($("username"));
+  (user.value ? /** @type {HTMLInputElement} */ ($("password")) : user).focus();
 }
 
 function bumpIdle() {
@@ -400,20 +459,88 @@ async function onUnlock(/** @type {SubmitEvent} */ ev) {
   ev.preventDefault();
   const btn = /** @type {HTMLButtonElement} */ ($("unlock"));
   const err = $("lock-error");
+  const user = /** @type {HTMLInputElement} */ ($("username")).value;
   const pw = /** @type {HTMLInputElement} */ ($("password")).value;
   const remember = /** @type {HTMLInputElement} */ ($("remember")).checked;
-  if (!S.meta || !pw) return;
-  btn.disabled = true; btn.textContent = "Unlocking…"; err.hidden = true;
+  const reg = S.meta && S.meta.registration;
+  if (!reg || !user || !pw) return;
+  btn.disabled = true; btn.textContent = "Signing in…"; err.hidden = true;
+  let priv;
   try {
-    const key = await deriveKey(pw, S.meta);
-    await unlockWith(key);
-    if (remember) { await rememberKey(S.meta.salt, key); store.set("jobbot.remember", "1"); }
+    priv = await unlockPrivate(user, pw, reg);
   } catch {
-    err.textContent = "Wrong password (or the site is being updated - try again in a minute).";
+    err.textContent = "Wrong username or password.";
     err.hidden = false;
     /** @type {HTMLInputElement} */ ($("password")).select();
+    btn.disabled = false; btn.textContent = "Sign in";
+    return;
+  }
+  try {
+    await unlockWith(priv);
+    store.set("jobbot.user", user.trim());
+    if (remember) { await rememberKey(reg.public_key, priv); store.set("jobbot.remember", "1"); }
+  } catch {
+    err.textContent = "Signed in, but this run's data could not be opened - the site may be updating; try again in a minute.";
+    err.hidden = false;
   } finally {
-    btn.disabled = false; btn.textContent = "Unlock";
+    btn.disabled = false; btn.textContent = "Sign in";
+  }
+}
+
+/* ---------------------------------------------------------------- registration */
+
+/** 0-4, rough: length and variety. @param {string} pw */
+function strength(pw) {
+  let score = 0;
+  if (pw.length >= 12) score++;
+  if (pw.length >= 16) score++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
+  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score++;
+  return score;
+}
+
+/** Show the "save it to GitHub" step for a registration that is not in the repository yet. @param {Registration} reg */
+function showSave(reg) {
+  const meta = /** @type {Meta} */ (S.meta);
+  const text = JSON.stringify(reg, null, 2) + "\n";
+  const path = meta.registration_path || "dashboard/registration.json";
+  $("register-form").hidden = true;
+  $("register-save").hidden = false;
+  $("reg-path").textContent = path;
+  /** @type {HTMLTextAreaElement} */ ($("reg-code")).value = text;
+  const link = /** @type {HTMLAnchorElement} */ ($("reg-github"));
+  if (meta.repo && /^[\w.-]+\/[\w.-]+$/.test(meta.repo)) {
+    link.href = `https://github.com/${meta.repo}/new/${encodeURIComponent(meta.branch || "main")}`
+      + `?filename=${encodeURIComponent(path)}&value=${encodeURIComponent(text)}`
+      + `&message=${encodeURIComponent("Register the jobbot dashboard account")}`;
+  } else {
+    link.hidden = true;
+  }
+}
+
+async function onRegister(/** @type {SubmitEvent} */ ev) {
+  ev.preventDefault();
+  const err = $("reg-error");
+  const user = /** @type {HTMLInputElement} */ ($("reg-user")).value.trim();
+  const pw = /** @type {HTMLInputElement} */ ($("reg-pass")).value;
+  const pw2 = /** @type {HTMLInputElement} */ ($("reg-pass2")).value;
+  err.hidden = true;
+  const problem = user.length < 3 ? "Choose a username of at least 3 characters."
+    : pw.length < 12 ? "Use a password of at least 12 characters."
+    : pw !== pw2 ? "The passwords do not match." : "";
+  if (problem) { err.textContent = problem; err.hidden = false; return; }
+  const btn = /** @type {HTMLButtonElement} */ ($("reg-create"));
+  btn.disabled = true; btn.textContent = "Creating…";
+  try {
+    const reg = await register(user, pw);
+    store.set("jobbot.pending", JSON.stringify(reg));  // nothing secret: the private key is locked
+    store.set("jobbot.user", user);
+    showSave(reg);
+  } catch (e) {
+    err.textContent = `This browser could not create the account (${/** @type {Error} */ (e).message}).`;
+    err.hidden = false;
+  } finally {
+    btn.disabled = false; btn.textContent = "Create account";
   }
 }
 
@@ -480,20 +607,30 @@ function onKey(e) {
 async function main() {
   applyTheme();
   $("lock-form").addEventListener("submit", onUnlock);
-  $("pw-toggle").addEventListener("click", () => {
-    const input = /** @type {HTMLInputElement} */ ($("password"));
+  $("register-form").addEventListener("submit", onRegister);
+  document.querySelectorAll(".pw-toggle").forEach((btn) => btn.addEventListener("click", () => {
+    const input = /** @type {HTMLInputElement} */ ($(/** @type {string} */ (btn.getAttribute("data-for"))));
     const show = input.type === "password";
     input.type = show ? "text" : "password";
-    $("pw-toggle").textContent = show ? "Hide" : "Show";
-    $("pw-toggle").setAttribute("aria-pressed", String(show));
+    btn.textContent = show ? "Hide" : "Show";
+    btn.setAttribute("aria-pressed", String(show));
+  }));
+  $("reg-pass").addEventListener("input", (e) => {
+    /** @type {HTMLMeterElement} */ ($("reg-strength")).value = strength(/** @type {HTMLInputElement} */ (e.target).value);
+  });
+  $("reg-copy").addEventListener("click", () => copy(/** @type {HTMLTextAreaElement} */ ($("reg-code")).value));
+  $("reg-download").addEventListener("click", () => {
+    const a = h("a", { href: URL.createObjectURL(new Blob([/** @type {HTMLTextAreaElement} */ ($("reg-code")).value],
+      { type: "application/json" })), download: "registration.json" });
+    document.body.append(a); a.click(); a.remove();
   });
   $("lock-btn").addEventListener("click", lock);
   $("theme").addEventListener("click", toggleTheme);
   $("help").addEventListener("click", () => /** @type {HTMLDialogElement} */ ($("help-dialog")).showModal());
   $("forget").addEventListener("click", async (e) => {
     e.preventDefault();
-    if (!S.meta) return;
-    await rememberKey(S.meta.salt, null);
+    const reg = S.meta && S.meta.registration;
+    if (reg) await rememberKey(reg.public_key, null);
     store.del("jobbot.remember");
     lock();
     toast("This device is forgotten");
@@ -517,16 +654,30 @@ async function main() {
     S.meta = /** @type {Meta} */ (await res.json());
   } catch {
     $("lock").hidden = false;
-    $("lock-error").textContent = "No data yet - the dashboard appears after the bot's next run.";
+    $("lock-error").textContent = "The dashboard is not published yet - it appears after the bot's next run.";
     $("lock-error").hidden = false;
     return;
   }
-  const remembered = await recalledKey(S.meta.salt);
+  const reg = S.meta.registration;
+  if (!S.meta.registered || !reg) {
+    // First visit: create the account - or, if it was created here already, finish saving it.
+    $("register").hidden = false;
+    const pending = store.get("jobbot.pending");
+    if (pending) {
+      try { showSave(JSON.parse(pending)); } catch { store.del("jobbot.pending"); }
+    } else {
+      /** @type {HTMLInputElement} */ ($("reg-user")).focus();
+    }
+    return;
+  }
+  store.del("jobbot.pending");  // registered: the sign-up page never shows again
+  const remembered = await recalledKey(reg.public_key);
   if (remembered) {
-    try { await unlockWith(remembered); return; } catch { await rememberKey(S.meta.salt, null); }
+    try { await unlockWith(remembered); return; } catch { /* new run still uploading, or key changed: sign in */ }
   }
   $("lock").hidden = false;
-  /** @type {HTMLInputElement} */ ($("password")).focus();
+  /** @type {HTMLInputElement} */ ($("username")).value = store.get("jobbot.user") || "";
+  lock();
 }
 
 main();
