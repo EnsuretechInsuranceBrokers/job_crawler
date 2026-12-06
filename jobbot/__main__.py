@@ -11,6 +11,12 @@ from .util import detail, log
 
 # Bump when the form engine learns to get past something it used to stop on, so applications
 # that stopped for that reason are tried again instead of waiting out the re-apply window.
+def is_preview():
+    """A dry run GitHub starts for a pull request: it checks code changes and must not message the user
+    (its 'DRY RUN' daily logs looked as if the real bot had stopped applying)."""
+    return os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+
+
 FORM_ENGINE = 3  # bump when form filling improves: forms that stopped on a question are retried
 
 
@@ -195,11 +201,13 @@ def run(args):
             log(f"dashboard not built: {type(e).__name__}")
     if not args.demo:
         report.encrypt_zip(out_dir, profile["state_key"])
-        if notify.daily_log(profile, results, dry, sum(1 for r in results if r[3]), state, quota=(done_today + completed if counted else completed, daily if counted else target, attempts),
-                            ai_down=llm.gave_up):
+        if is_preview():
+            log("pull-request preview: no daily log or email (they are for real runs only)")
+        elif notify.daily_log(profile, results, dry, sum(1 for r in results if r[3]), state, quota=(done_today + completed if counted else completed, daily if counted else target, attempts),
+                              ai_down=llm.gave_up):
             log("daily log sent to phone")
         state.save()  # dry runs record no jobs, so this only keeps settings such as the Telegram chat
-        if profile.get("smtp") and results:
+        if profile.get("smtp") and results and not is_preview():
             try:
                 report.send_email(profile["smtp"], text, results, summary)
                 log("report emailed")

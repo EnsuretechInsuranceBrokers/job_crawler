@@ -1028,3 +1028,12 @@ def test_chain_falls_through_to_the_next_free_provider(monkeypatch):
     monkeypatch.setattr(chain.members[0], "ask", lambda *a, **k: None)        # out of quota today
     monkeypatch.setattr(chain.members[1], "ask", lambda *a, **k: "answer")
     assert chain.ask("s", "u") == "answer"
+
+
+def test_pull_request_previews_never_message_the_user(monkeypatch):
+    from jobbot.__main__ import is_preview
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    assert is_preview()
+    for event in ("schedule", "workflow_dispatch"):
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+        assert not is_preview()
