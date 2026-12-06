@@ -38,7 +38,11 @@ def run(args):
     state = State(os.path.join(ROOT, ".state", "demo.enc" if args.demo else "state.enc"), profile["state_key"])
     acfg["memory"] = state.meta.setdefault("answers", {})   # remembered multiple-choice answers
     from .apply import with_learned
-    profile = with_learned(profile, state.meta.get("learned"))  # answers you typed once, on your computer
+    if not args.demo:
+        # answers you gave on the dashboard (encrypted files committed to dashboard/answers/)
+        from . import inbox
+        inbox.collect(os.path.join(ROOT, "dashboard", "answers"), profile["state_key"], state)
+    profile = with_learned(profile, state.meta.get("learned"))  # answers you typed once (laptop or dashboard)
     llm = make_llm(cfg["llm"], profile)
     log(f"mode: {'DRY RUN' if dry else 'LIVE'}{' (demo profile)' if args.demo else ''}; "
         f"llm: {'on' if llm.enabled else 'off'}; remembered jobs: {len(state.jobs)}")
@@ -51,7 +55,7 @@ def run(args):
     def fingerprint():
         # includes whether the AI is answering right now: a form that stopped while the AI was
         # down is tried again on the first run where it is back
-        return hashlib.sha256(json.dumps([profile.get("answers"), llm.enabled, FORM_ENGINE], sort_keys=True,
+        return hashlib.sha256(json.dumps([profile.get("answers"), state.meta.get("learned_by_job"), llm.enabled, FORM_ENGINE], sort_keys=True,
                                          default=str).encode()).hexdigest()[:16]
 
     sig = fingerprint()
@@ -126,7 +130,8 @@ def run(args):
                     state.save()
                 letter_pdf = render_letter_pdf(browser, tailored, letter, os.path.join(job_dir, letter_name))
                 shot = os.path.join(job_dir, "form.png")
-                outcome = apply_to(context, job, profile, pdf, acfg, llm, dry, cover=(letter_pdf, letter), shot=shot) if auto else \
+                job_profile = with_learned(profile, (state.meta.get("learned_by_job") or {}).get(job.key))  # this job's own answers
+                outcome = apply_to(context, job, job_profile, pdf, acfg, llm, dry, cover=(letter_pdf, letter), shot=shot) if auto else \
                     Outcome("manual", "site is not auto-appliable")
             except Exception as e:  # noqa: BLE001
                 outcome = Outcome("error", type(e).__name__)
@@ -141,6 +146,8 @@ def run(args):
             completed += outcome.status in ("submitted", "dry_run_ok")
             if not dry:
                 state.record(job, outcome.status, fingerprint())
+                if outcome.unanswered:  # so the dashboard can ask them later, even after newer runs
+                    state.jobs[job.key]["questions"] = list(outcome.unanswered)[:12]
                 state.save()  # after every job, so a later crash loses nothing
                 if acfg.get("alert_each", False):  # off by default: at 30 a day the daily log is enough
                     notify.alert(profile, job, outcome, [x for x in (pdf, letter_pdf) if x], state)
