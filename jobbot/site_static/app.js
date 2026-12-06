@@ -749,6 +749,18 @@ function onKey(e) {
   if (fn) { e.preventDefault(); fn(); }
 }
 
+/** Is dashboard/registration.json already in the repository? (The site learns it only when the bot rebuilds.)
+ * @param {Meta} meta */
+async function registeredInRepo(meta) {
+  if (!meta.repo || !/^[\w.-]+\/[\w.-]+$/.test(meta.repo)) return false;
+  try {
+    const path = meta.registration_path || "dashboard/registration.json";
+    const res = await fetch(`https://raw.githubusercontent.com/${meta.repo}/${meta.branch || "main"}/${path}`, { cache: "no-store" });
+    return res.ok && !!(await res.json()).public_key;
+  } catch { return false; }
+}
+
+
 /* ---------------------------------------------------------------- start */
 
 async function main() {
@@ -810,6 +822,8 @@ async function main() {
   }
   const reg = S.meta.registration;
   if (!S.meta.registered || !reg) {
+      // Not rebuilt since the account was committed? Then registration is closed already.
+    if (await registeredInRepo(S.meta)) { store.del("jobbot.pending"); $("registered").hidden = false; return; }
     // First visit: create the account - or, if it was created here already, finish saving it.
     $("register").hidden = false;
     const pending = store.get("jobbot.pending");
