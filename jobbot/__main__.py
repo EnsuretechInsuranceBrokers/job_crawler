@@ -177,6 +177,9 @@ def run(args):
     if acfg.get("public_badge", True) and not args.demo:
         report.badge(state, dry, os.path.join(ROOT, ".state", "badge.json"))
     log("results: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+    from . import mailcode
+    if mailcode.summary():
+        log(mailcode.summary())
     if counted:
         state.meta["day"] = {"date": today, "completed": done_today + completed}
     log(f"quota: {completed} of {target} completed in {attempts} attempts"

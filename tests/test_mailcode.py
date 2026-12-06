@@ -79,3 +79,17 @@ def test_submit_finishes_with_the_emailed_code(browser, monkeypatch, profile, jo
     page.wait_for_timeout(300)
     assert apply.CONFIRM.search(page.inner_text("body"))
     page.close()
+
+
+def test_the_run_log_says_why_codes_were_not_used(monkeypatch):
+    for k in list(mailcode.STATS):
+        mailcode.STATS[k] = 0
+    assert mailcode.summary() is None
+    monkeypatch.setenv("JOBBOT_IMAP_USER", "u"); monkeypatch.setenv("JOBBOT_IMAP_PASSWORD", "p")
+
+    def refuse():
+        raise Exception("[AUTHENTICATIONFAILED] Invalid credentials")
+    assert mailcode.fetch_code(time.time(), connect=refuse) is None
+    assert mailcode.fetch_code(time.time(), wait=1, poll=1, connect=lambda: FakeBox([[]]), sleep=lambda s: None) is None
+    line = mailcode.summary()
+    assert "1 login failed" in line and "1 no email" in line and "Ab3" not in line
