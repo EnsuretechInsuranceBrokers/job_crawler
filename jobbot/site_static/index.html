@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; frame-src blob:; object-src blob:; connect-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <title>jobbot</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#list">Skip to applications</a>
+
+  <!-- Sign-in: everything below is encrypted until the password unlocks it in this browser -->
+  <main id="lock" class="lock" hidden>
+    <form id="lock-form" class="lock-card" autocomplete="on">
+      <img src="icon.svg" alt="" width="56" height="56">
+      <h1>jobbot</h1>
+      <p class="muted">Your applications, resumes and cover letters. Encrypted; unlocked only in this browser.</p>
+      <input type="text" name="username" autocomplete="username" value="jobbot" hidden>
+      <label for="password">Password</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <button type="button" id="pw-toggle" class="ghost" aria-label="Show password" aria-pressed="false">Show</button>
+      </div>
+      <label class="check"><input type="checkbox" id="remember"> Remember this device for 30 days</label>
+      <button type="submit" id="unlock" class="primary">Unlock</button>
+      <p id="lock-error" class="error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="brand"><img src="icon.svg" alt="" width="28" height="28"><span>jobbot</span></div>
+      <p id="run-line" class="muted run-line" aria-live="polite"></p>
+      <div class="top-actions">
+        <button id="theme" class="ghost" aria-label="Switch theme" title="Switch theme (t)">◐</button>
+        <button id="help" class="ghost" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+        <button id="lock-btn" class="ghost" title="Lock (L)">Lock</button>
+      </div>
+    </header>
+
+    <section class="stats" id="stats" aria-label="This run"></section>
+
+    <section class="toolbar" aria-label="Filter">
+      <input id="search" type="search" placeholder="Search company, title, location…  ( / )" aria-label="Search">
+      <div id="chips" class="chips" role="tablist" aria-label="Status"></div>
+      <div class="toolbar-row">
+        <label>Sort
+          <select id="sort">
+            <option value="status">Needs you first</option>
+            <option value="score">Best match</option>
+            <option value="company">Company</option>
+            <option value="newest">Newest posting</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="hide-done"> Hide done</label>
+        <button id="export" class="ghost" title="Download this list as CSV">Export CSV</button>
+      </div>
+    </section>
+
+    <main id="list" class="list" tabindex="-1" aria-live="polite"></main>
+
+    <section id="waiting-wrap" class="waiting" hidden>
+      <h2>Still waiting on you <span class="muted" id="waiting-count"></span></h2>
+      <p class="muted">Applications from earlier runs (last 14 days) that stopped for you. Links only; their files were replaced by newer runs.</p>
+      <ul id="waiting" class="waiting-list"></ul>
+    </section>
+
+    <footer class="foot muted">
+      <span id="generated"></span> · Decrypted locally · <a href="#" id="forget">Forget this device</a>
+    </footer>
+  </div>
+
+  <dialog id="viewer" class="viewer" aria-label="Document">
+    <header>
+      <strong id="viewer-title"></strong>
+      <div>
+        <a id="viewer-download" class="button ghost" download>Download</a>
+        <a id="viewer-open" class="button ghost" target="_blank" rel="noopener">Open in new tab</a>
+        <button class="ghost" data-close aria-label="Close">✕</button>
+      </div>
+    </header>
+    <div id="viewer-body" class="viewer-body"></div>
+  </dialog>
+
+  <dialog id="help-dialog" class="help">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt>/</dt><dd>Search</dd>
+      <dt>j / k</dt><dd>Next / previous application</dd>
+      <dt>o</dt><dd>Open the apply link</dd>
+      <dt>r</dt><dd>View the resume</dd>
+      <dt>c</dt><dd>Copy the cover letter</dd>
+      <dt>x</dt><dd>Mark done / not done</dd>
+      <dt>1 – 9</dt><dd>Status filters</dd>
+      <dt>t</dt><dd>Light / dark theme</dd>
+      <dt>Shift + L</dt><dd>Lock</dd>
+      <dt>Esc</dt><dd>Close</dd>
+    </dl>
+    <button class="primary" data-close>Got it</button>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="noscript">This page decrypts your data in the browser and needs JavaScript.</p></noscript>
+</body>
+</html>

@@ -38,6 +38,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      site: ${{ steps.site.outputs.built }}
     env:
       PROFILE_YAML: ${{ secrets.PROFILE_YAML }}
       JOBBOT_KEY: ${{ secrets.JOBBOT_KEY || vars.JOBBOT_KEY }}   # a secret is safer; a variable also works
@@ -116,6 +118,8 @@ jobs:
           # optional free AI keys (no card needed); every one present adds its daily allowance
           GEMINI_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GEMINI_API_KEY || '' }}
           GROQ_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GROQ_API_KEY || '' }}
+          # the private dashboard on GitHub Pages is encrypted with this; without it nothing is published
+          JOBBOT_SITE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_SITE_PASSWORD || '' }}
         run: python -m jobbot ${{ github.event_name == 'pull_request' && '--limit 12' || '' }}
 
       - name: Save encrypted state
@@ -133,8 +137,37 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+      - name: Package the dashboard
+        id: site
+        # Only ever the encrypted build from jobbot/site.py; previews never get the password, so never build.
+        if: always() && github.event_name != 'pull_request' && hashFiles('site/data/meta.json') != ''
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the dashboard
+        if: always() && steps.site.outputs.built == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
       - name: Keep schedule alive
         # GitHub pauses schedules in repos with no activity for 60 days; re-enabling resets the timer.
         if: always()
         continue-on-error: true
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/jobbot.yml/enable"
+
+  # Publishes the dashboard (each run replaces it): https://<owner>.github.io/<repository>/
+  # One-time setup: Settings -> Pages -> Source: "GitHub Actions"; secret JOBBOT_SITE_PASSWORD.
+  dashboard:
+    needs: run
+    if: always() && needs.run.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -6,3 +6,4 @@ __pycache__/
 profile.yml
 out/
 .state/
+/site/
