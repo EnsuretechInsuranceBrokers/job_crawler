@@ -12,6 +12,15 @@ from jobbot.config import load_profile  # noqa: E402
 from jobbot.models import Job  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_ai_keys(monkeypatch):
+    """Keys in the machine's environment (a CI GITHUB_TOKEN, a developer's GEMINI_API_KEY) add free
+    AI providers to the chain; tests that care set them explicitly."""
+    for var in ("GITHUB_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "JOBBOT_LLM",
+                "JOBBOT_IMAP_USER", "JOBBOT_IMAP_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def profile():
     return load_profile(demo=True)

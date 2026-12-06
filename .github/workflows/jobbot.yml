@@ -5,7 +5,10 @@ on:
     # Four slots a day (09:07, 13:07, 17:07, 21:07 IST). GitHub can delay or drop a scheduled
     # run; the runs share one daily quota, so a later slot only does what is still missing
     # and exits immediately once the day's quota is met.
-    - cron: "37 3,7,11,15 * * *"
+    # Every 2 hours: GitHub skips many scheduled runs under load, and the runs share one daily
+    # target, so extra slots cannot cause extra applications - they only make sure some runs happen.
+    # Free for a public repository.
+    - cron: "37 1-23/2 * * *"
   # Preview: a pull request from this repository (never a fork - forks get no secrets)
   # runs the bot in forced dry-run mode on a few jobs, so a change can be seen
   # working, emails included, before it is merged.
@@ -22,6 +25,7 @@ permissions:
   contents: write   # save encrypted state to the bot-state branch
   actions: write    # keep the schedule alive
   issues: write     # post the daily log / alerts to the "jobbot inbox" issue (GitHub emails them)
+  models: read      # free GitHub Models for the AI (daily limit; never billed unless the org enables paid use)
 
 concurrency:
   # Real runs queue behind each other (one shared daily quota). PR previews get their own queue:
@@ -106,6 +110,12 @@ jobs:
           JOBBOT_DRY_RUN: ${{ (inputs.dry_run || github.event_name == 'pull_request') && '1' || '' }}
           # previews must not spend the AI provider's daily quota that the real runs need
           JOBBOT_LLM: ${{ github.event_name == 'pull_request' && 'off' || '' }}
+          # optional: read the security code an application emails you (Gmail app password; see README)
+          JOBBOT_IMAP_USER: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_IMAP_USER || '' }}
+          JOBBOT_IMAP_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.JOBBOT_IMAP_PASSWORD || '' }}
+          # optional free AI keys (no card needed); every one present adds its daily allowance
+          GEMINI_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GEMINI_API_KEY || '' }}
+          GROQ_API_KEY: ${{ github.event_name != 'pull_request' && secrets.GROQ_API_KEY || '' }}
         run: python -m jobbot ${{ github.event_name == 'pull_request' && '--limit 12' || '' }}
 
       - name: Save encrypted state

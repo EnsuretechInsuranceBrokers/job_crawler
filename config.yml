@@ -21,11 +21,10 @@ sources:
                anaplan, highradius, sigmoid, zenoti, alphasense, fictiv, pubmatic,
                kaseya, celonis, onetrust, smartsheet, graphcore, fivetran,
                hackerrank, truecaller, crunchyroll, zocdoc, cloudsek, dunnhumby,
-               roblox, zinier, zoominfo, abnormalsecurity, bitgo, zuora, coursera,
-               fourkites, starburst, apolloio, contentstack, deliveroo, jfrog,
+               roblox, zinier, zoominfo, bitgo, zuora, coursera,
+               fourkites, starburst, contentstack, deliveroo, jfrog,
                reltio, bloomreach, godaddy, launchdarkly, mixpanel, neo4j, simpplr,
-               wrike, yext, earnin, jumio, roku, thoughtworks,
-               # crypto (Nov 2026)
+               wrike, yext, earnin, jumio, roku, # crypto (Nov 2026)
                okx, bybit, ondofinance, gemini, consensys, binance, osmosis, aptoslabs, grayscale, sei, ripple, fireblocks, blockchain, bitpanda, layerzerolabs, jumpcrypto, galaxy,
                # more companies, each verified to have tech roles open in India or remote (Nov 2026)
                mozilla, grafanalabs, cribl, bitwarden, mercury, beyondtrust, canonical, monzo,
@@ -33,7 +32,7 @@ sources:
                honeycomb, customerio, circleci, wikimedia, planetscale, lattice, coreweave,
                tenstorrent, slice, intercom,  # Fin (formerly Intercom)
                lastpass, jetbrains, vonage, veracode, adyen,
-               khanacademy, squarespace, stabilityai, comet, tailscale, oura, dremio, storyblok,
+               khanacademy, squarespace, stabilityai, tailscale, oura, dremio, storyblok,
                appian, karat, dataiku, netlify, collibra, workato, saucelabs, fastspring, axonius,
                medium, calm]
   lever: [palantir, spotify, veeva, outreach,
@@ -57,7 +56,9 @@ sources:
                fullstory, midjourney, runway, hightouch, neon, velocity, temporal, render, camunda,
                hex, sophos, sanity, strava, webflow, drata, astronomer, quora, railway, patreon,
                secureframe, cube, paddle, prefect, motherduck, substack, buffer, materialize,
-               lightdash, datafold, bubble, spotdraft]
+               lightdash, datafold, bubble, spotdraft,
+               # moved from Greenhouse (Dec 2026)
+               thoughtworks, apollo]
   # Company career sites on SmartRecruiters. Verified to have India openings (Nov 2026). Their application pages
   # are protected against automated browsers, so these jobs arrive as "apply yourself" packets.
   smartrecruiters: [Swiggy, Freshworks, ServiceNow, BoschGroup, Experian, NielsenIQ, Wise, Endava, WesternDigital, Canva]
@@ -91,6 +92,7 @@ apply:
   skip_if_ineligible: true  # do not submit when a required "are you located in ...?" must truthfully be answered no
   accept_consent: true   # tick required privacy/consent checkboxes
   ai_for_manual: false   # true: also spend AI calls on the "apply yourself" packets
+  ai_cover_letters: false # true: an AI-written cover letter per job; false keeps the daily AI quota for form questions
   alert_each: false      # true: also send a separate alert for every application that needs you
   delay_seconds: 20      # pause between applications
   public_badge: true     # publish a counts-only badge ("3 this week · 12 total") next to the encrypted state
