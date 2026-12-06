@@ -18,6 +18,11 @@ import re
 import time
 from email.header import decode_header, make_header
 
+from .util import log
+
+# What happened to each emailed-code form this run, logged at the end (reasons only, never codes or mail).
+STATS = {"entered": 0, "no_email": 0, "login_failed": 0, "no_field": 0}
+
 SENDERS = ("greenhouse",)  # From: no-reply@us.greenhouse-mail.io and regional variants
 # "Copy and paste this code into the security code field on your application: Ab3dE5fG"
 TOKEN = re.compile(r"\b[A-Za-z0-9]{6,10}\b")
@@ -66,7 +71,7 @@ def _connect():
     return box
 
 
-def fetch_code(since, company=None, wait=150, poll=10, connect=_connect, sleep=time.sleep):
+def fetch_code(since, company=None, wait=90, poll=6, connect=_connect, sleep=time.sleep):
     """Wait up to `wait` seconds for a security-code email that arrived after `since` (unix time)
     and return the code. Prefers a message that names `company`. None when nothing arrives."""
     if not configured() and connect is _connect:
@@ -75,7 +80,12 @@ def fetch_code(since, company=None, wait=150, poll=10, connect=_connect, sleep=t
     day = time.strftime("%d-%b-%Y", time.gmtime(since - 86400))
     try:
         box = connect()
-    except Exception:  # noqa: BLE001 - wrong password, network: the form simply waits for the user
+    except Exception as e:  # noqa: BLE001 - wrong password, network: the form simply waits for the user
+        STATS["login_failed"] += 1
+        if STATS["login_failed"] == 1:
+            log(f"emailed codes: cannot sign in to the mailbox ({type(e).__name__}: "
+                f"{'wrong user or app password' if 'auth' in str(e).lower() or 'credentials' in str(e).lower() else 'connection'}) "
+                "- check the JOBBOT_IMAP_USER / JOBBOT_IMAP_PASSWORD secrets")
         return None
     try:
         while True:
@@ -100,6 +110,7 @@ def fetch_code(since, company=None, wait=150, poll=10, connect=_connect, sleep=t
             if found:
                 return max(found)[2]  # the newest, preferring one that names the company
             if time.time() + poll > deadline:
+                STATS["no_email"] += 1
                 return None
             sleep(poll)
     finally:
@@ -123,3 +134,11 @@ def enter_code(page, code):
         single.first.fill(code, timeout=5000)
         return True
     return False
+
+
+def summary():
+    """One line for the run log, or None when nothing happened."""
+    if not any(STATS.values()):
+        return None
+    return ("emailed codes: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in STATS.items() if v)
+            + ("" if configured() else " (mailbox not configured)"))

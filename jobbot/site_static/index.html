@@ -111,6 +111,24 @@
       <ul id="waiting" class="waiting-list"></ul>
     </section>
 
+    <section id="saved-wrap" class="waiting" hidden>
+      <details>
+        <summary><h2>Your answers <span class="muted" id="saved-count"></span></h2></summary>
+        <p class="muted">What the bot already knows from you. To change one, answer the question again - the newest answer wins.</p>
+        <input id="saved-search" type="search" placeholder="Search your answers" aria-label="Search your answers">
+        <ul id="saved" class="saved-list"></ul>
+      </details>
+    </section>
+
+    <div id="sendbar" class="sendbar" role="region" aria-label="Answers to send" hidden>
+      <span id="send-count"></span>
+      <div class="actions">
+        <button id="send" class="primary">Send to the bot</button>
+        <button id="discard" class="ghost">Discard drafts</button>
+      </div>
+      <div id="send-links" class="send-links" hidden></div>
+    </div>
+
     <footer class="foot muted">
       <span id="generated"></span> · Decrypted locally · <a href="#" id="forget">Forget this device</a>
     </footer>

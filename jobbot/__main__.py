@@ -11,6 +11,12 @@ from .util import detail, log
 
 # Bump when the form engine learns to get past something it used to stop on, so applications
 # that stopped for that reason are tried again instead of waiting out the re-apply window.
+def is_preview():
+    """A dry run GitHub starts for a pull request: it checks code changes and must not message the user
+    (its 'DRY RUN' daily logs looked as if the real bot had stopped applying)."""
+    return os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+
+
 FORM_ENGINE = 3  # bump when form filling improves: forms that stopped on a question are retried
 
 
@@ -38,7 +44,11 @@ def run(args):
     state = State(os.path.join(ROOT, ".state", "demo.enc" if args.demo else "state.enc"), profile["state_key"])
     acfg["memory"] = state.meta.setdefault("answers", {})   # remembered multiple-choice answers
     from .apply import with_learned
-    profile = with_learned(profile, state.meta.get("learned"))  # answers you typed once, on your computer
+    if not args.demo:
+        # answers you gave on the dashboard (encrypted files committed to dashboard/answers/)
+        from . import inbox
+        inbox.collect(os.path.join(ROOT, "dashboard", "answers"), profile["state_key"], state)
+    profile = with_learned(profile, state.meta.get("learned"))  # answers you typed once (laptop or dashboard)
     llm = make_llm(cfg["llm"], profile)
     log(f"mode: {'DRY RUN' if dry else 'LIVE'}{' (demo profile)' if args.demo else ''}; "
         f"llm: {'on' if llm.enabled else 'off'}; remembered jobs: {len(state.jobs)}")
@@ -51,7 +61,7 @@ def run(args):
     def fingerprint():
         # includes whether the AI is answering right now: a form that stopped while the AI was
         # down is tried again on the first run where it is back
-        return hashlib.sha256(json.dumps([profile.get("answers"), llm.enabled, FORM_ENGINE], sort_keys=True,
+        return hashlib.sha256(json.dumps([profile.get("answers"), state.meta.get("learned_by_job"), llm.enabled, FORM_ENGINE], sort_keys=True,
                                          default=str).encode()).hexdigest()[:16]
 
     sig = fingerprint()
@@ -126,7 +136,8 @@ def run(args):
                     state.save()
                 letter_pdf = render_letter_pdf(browser, tailored, letter, os.path.join(job_dir, letter_name))
                 shot = os.path.join(job_dir, "form.png")
-                outcome = apply_to(context, job, profile, pdf, acfg, llm, dry, cover=(letter_pdf, letter), shot=shot) if auto else \
+                job_profile = with_learned(profile, (state.meta.get("learned_by_job") or {}).get(job.key))  # this job's own answers
+                outcome = apply_to(context, job, job_profile, pdf, acfg, llm, dry, cover=(letter_pdf, letter), shot=shot) if auto else \
                     Outcome("manual", "site is not auto-appliable")
             except Exception as e:  # noqa: BLE001
                 outcome = Outcome("error", type(e).__name__)
@@ -141,6 +152,8 @@ def run(args):
             completed += outcome.status in ("submitted", "dry_run_ok")
             if not dry:
                 state.record(job, outcome.status, fingerprint())
+                if outcome.unanswered:  # so the dashboard can ask them later, even after newer runs
+                    state.jobs[job.key]["questions"] = list(outcome.unanswered)[:12]
                 state.save()  # after every job, so a later crash loses nothing
                 if acfg.get("alert_each", False):  # off by default: at 30 a day the daily log is enough
                     notify.alert(profile, job, outcome, [x for x in (pdf, letter_pdf) if x], state)
@@ -164,6 +177,9 @@ def run(args):
     if acfg.get("public_badge", True) and not args.demo:
         report.badge(state, dry, os.path.join(ROOT, ".state", "badge.json"))
     log("results: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+    from . import mailcode
+    if mailcode.summary():
+        log(mailcode.summary())
     if counted:
         state.meta["day"] = {"date": today, "completed": done_today + completed}
     log(f"quota: {completed} of {target} completed in {attempts} attempts"
@@ -188,11 +204,13 @@ def run(args):
             log(f"dashboard not built: {type(e).__name__}")
     if not args.demo:
         report.encrypt_zip(out_dir, profile["state_key"])
-        if notify.daily_log(profile, results, dry, sum(1 for r in results if r[3]), state, quota=(done_today + completed if counted else completed, daily if counted else target, attempts),
-                            ai_down=llm.gave_up):
+        if is_preview():
+            log("pull-request preview: no daily log or email (they are for real runs only)")
+        elif notify.daily_log(profile, results, dry, sum(1 for r in results if r[3]), state, quota=(done_today + completed if counted else completed, daily if counted else target, attempts),
+                              ai_down=llm.gave_up):
             log("daily log sent to phone")
         state.save()  # dry runs record no jobs, so this only keeps settings such as the Telegram chat
-        if profile.get("smtp") and results:
+        if profile.get("smtp") and results and not is_preview():
             try:
                 report.send_email(profile["smtp"], text, results, summary)
                 log("report emailed")

@@ -136,7 +136,7 @@ def build(results, state, profile, out, registration=None, run=None, apply_url=N
             shot = os.path.join(folder, "form.png") if os.path.exists(os.path.join(folder, "form.png")) else None
         company = re.sub(r"\W+", "_", job.company or "Company").strip("_")[:40]
         jobs.append({
-            "id": hashlib.sha256(job.key.encode()).hexdigest()[:16],
+            "id": hashlib.sha256(job.key.encode()).hexdigest()[:16], "key": job.key,
             "company": job.company, "title": job.title, "location": job.location or "",
             "remote": bool(getattr(job, "remote", False)), "source": job.source, "score": round(job.score or 0, 3),
             "posted": job.posted or 0,
@@ -159,14 +159,22 @@ def build(results, state, profile, out, registration=None, run=None, apply_url=N
         for k, v in sorted(state.jobs.items(), key=lambda kv: -kv[1].get("ts", 0)):
             if v.get("status") in WAITING and v.get("ts", 0) >= cutoff \
                     and hashlib.sha256(k.encode()).hexdigest()[:16] not in shown:
-                waiting.append({"id": hashlib.sha256(k.encode()).hexdigest()[:16], "title": v.get("title", ""),
+                waiting.append({"id": hashlib.sha256(k.encode()).hexdigest()[:16], "key": k, "title": v.get("title", ""),
+                                "questions": list(v.get("questions") or []),
                                 "company": v.get("company", ""), "url": _safe_url(v.get("url")),
                                 "status": v["status"], "label": STATUS_LABEL.get(v["status"], v["status"]),
                                 "ts": v.get("ts", 0)})
         waiting = waiting[:300]
 
+    saved = [{"question": q, "answer": a, "job": None} for q, a in ((state.meta.get("learned") or {}).items() if state is not None else [])
+             if isinstance(a, str)]
+    if state is not None:
+        names = {k: f'{v.get("company", "")} - {v.get("title", "")}' for k, v in state.jobs.items()}
+        for k, answers in (state.meta.get("learned_by_job") or {}).items():
+            saved += [{"question": q, "answer": a, "job": names.get(k, k)} for q, a in answers.items()]
     manifest = {
         "format": FORMAT,
+        "saved": saved[-500:],
         "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "run": run or {},
         "jobs": jobs,
@@ -177,6 +185,11 @@ def build(results, state, profile, out, registration=None, run=None, apply_url=N
     # Public: only what the browser needs to unlock - no names, counts or dates.
     reg_public = {k: registration[k] for k in ("kdf", "iterations", "salt", "private_key", "public_key") if k in registration}
     with open(os.path.join(out, "data", "meta.json"), "w") as fh:
-        json.dump(dict(public, registered=True, registration=reg_public, **wrap_for(registration, key)), fh)
+        inbox_key = None
+        if profile.get("state_key"):
+            from .inbox import inbox_public_b64
+            inbox_key = inbox_public_b64(profile["state_key"])  # answers typed on the site are encrypted to this
+        json.dump(dict(public, registered=True, registration=reg_public, inbox_key=inbox_key,
+                       answers_path="dashboard/answers", **wrap_for(registration, key)), fh)
     log(f"dashboard: {len(jobs)} postings, {len(waiting)} waiting on you, encrypted")
     return True

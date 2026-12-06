@@ -354,6 +354,14 @@ One-time setup:
 The daily-log issue and the encrypted report artifact work as before; the dashboard is an
 extra, so nothing needs downloading.
 
+**Answer questions on the dashboard.** Every question that stopped a form - in this run or
+in the "still waiting" list - has an answer box. Choose *This job only* (e.g. "Why Acme?")
+or *Every job asking this*. Drafts are kept in the browser; **Send to the bot** encrypts
+them to a key only the bot has and opens GitHub with a pre-filled file under
+`dashboard/answers/` - press **Commit changes**. The next run uses them and retries the
+forms that stopped on those questions. "Your answers" lists what the bot already knows;
+answering a question again replaces the old answer.
+
 Extras: "remember this device" (30 days, the key is stored so it can't be read back),
 auto-lock after 30 idle minutes, search, status filters, sort, "mark done", CSV export,
 light/dark theme, works on phones and can be added to the home screen, and keyboard

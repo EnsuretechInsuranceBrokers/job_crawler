@@ -752,11 +752,15 @@ def finish_with_emailed_code(page, job, since):
     submit again. True when the code went in and the form was submitted again."""
     from . import mailcode
     if not mailcode.configured():
+        mailcode.STATS["not_configured"] = mailcode.STATS.get("not_configured", 0) + 1
         return False
     code = mailcode.fetch_code(since, getattr(job, "company", None))
-    if not code or not mailcode.enter_code(page, code):
-        detail("emailed security code: " + ("not found in the mailbox" if not code else "no field to type it into"))
+    if not code:
         return False
+    if not mailcode.enter_code(page, code):
+        mailcode.STATS["no_field"] += 1
+        return False
+    mailcode.STATS["entered"] += 1
     again = page.get_by_role("button", name=re.compile(r"submit|verify|confirm|continue", re.I))
     if again.count():
         again.last.click(timeout=10000)
@@ -854,6 +858,9 @@ def _apply(context, job, profile, resume_pdf, cfg, llm, dry_run, url, cover, sho
                 return Outcome("captcha", "CAPTCHA challenge after pressing submit", llm_answers=filler.llm_used)
             body = _text(page)
             if VERIFY.search(body) and not CONFIRM.search(body):
+                if code_tried:
+                    from . import mailcode
+                    mailcode.STATS["not_accepted"] = mailcode.STATS.get("not_accepted", 0) + 1
                 if code_tried or not finish_with_emailed_code(page, job, submitted_at):
                     return Outcome("verification", "site asked for an emailed verification code", llm_answers=filler.llm_used)
                 code_tried = True

@@ -14,16 +14,19 @@
 /**
  * @typedef {{v:number, kdf:string, iterations:number, salt:string, public_key:string, private_key:string, created?:string}} Registration
  * @typedef {{format:number, repo:string, branch:string, registration_path:string, registered:boolean,
- *            registration?:Registration, epk?:string, wrapped?:string}} Meta
+ *            registration?:Registration, epk?:string, wrapped?:string, inbox_key?:string|null, answers_path?:string}} Meta
  * @typedef {{blob:string, name:string, type:string, size:number}} FileRef
  * @typedef {{resume:FileRef|null, letter:FileRef|null, screenshot:FileRef|null}} Files
- * @typedef {{id:string, company:string, title:string, location:string, remote:boolean, source:string,
+ * @typedef {{id:string, key:string, company:string, title:string, location:string, remote:boolean, source:string,
  *            score:number, posted:number, url:string|null, apply:string|null, status:string, label:string,
  *            detail:string, questions:string[], ai:boolean, files:Files, letter_text:string|null}} Job
- * @typedef {{id:string, title:string, company:string, url:string|null, status:string, label:string, ts:number}} Waiting
+ * @typedef {{id:string, key:string, title:string, company:string, url:string|null, status:string, label:string, ts:number,
+ *            questions?:string[]}} Waiting
+ * @typedef {{question:string, answer:string, job:string|null}} Saved
+ * @typedef {{job:string, company:string, question:string, answer:string, scope:"job"|"all"}} Draft
  * @typedef {{submitted?:number, attempts?:number, today?:number, target?:number, minutes?:number,
  *            mode?:string, ai_calls?:number, ai_answered?:number}} Run
- * @typedef {{format:number, generated:string, run:Run, jobs:Job[], waiting:Waiting[]}} Manifest
+ * @typedef {{format:number, generated:string, run:Run, jobs:Job[], waiting:Waiting[], saved?:Saved[]}} Manifest
  */
 
 const REMEMBER_DAYS = 30;
@@ -281,6 +284,145 @@ async function download(ref) {
   } catch { toast("Download failed"); }
 }
 
+/* ---------------------------------------------------------------- answering questions */
+
+const ANSWERS_INFO = "jobbot answers v1";
+const MAX_URL = 7000;  // keep each GitHub "new file" link comfortably short
+
+/** @returns {Record<string, Draft>} */
+function drafts() {
+  try { return JSON.parse(store.get("jobbot.drafts") || "{}"); } catch { return {}; }
+}
+/** @param {Record<string, Draft>} d */
+function saveDrafts(d) { store.set("jobbot.drafts", JSON.stringify(d)); updateSendbar(); }
+/** @returns {Record<string, number>} question keys already sent, with when */
+function sentMap() {
+  try { return JSON.parse(store.get("jobbot.sent") || "{}"); } catch { return {}; }
+}
+/** @param {string} job @param {string} question */
+const draftKey = (job, question) => `${job}\u0000${question}`;
+
+/** "Why Anthropic?" belongs to that job; "Notice period?" to every form. @param {string} q @param {string} company */
+function defaultScope(q, company) {
+  const name = company.toLowerCase().split(/\s+/)[0];
+  return (name.length > 2 && q.toLowerCase().includes(name))
+    || /\bwhy (us|this|our|join|do you want)|interest(s|ed)? you|excites you|about (us|our)/i.test(q) ? "job" : "all";
+}
+
+/** Answer box for one open question. @param {string} jobKey @param {string} company @param {string} q */
+function answerBox(jobKey, company, q) {
+  const k = draftKey(jobKey, q);
+  const d = drafts()[k];
+  const sent = sentMap()[k];
+  const area = /** @type {HTMLTextAreaElement} */ (h("textarea", { rows: 2, placeholder: "Your answer", "aria-label": `Answer: ${q}` }));
+  area.value = d ? d.answer : "";
+  const scope = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": "Use this answer for" }, [
+    h("option", { value: "job", text: "This job only" }), h("option", { value: "all", text: "Every job asking this" })]));
+  scope.value = d ? d.scope : defaultScope(q, company);
+  const save = () => {
+    const all = drafts();
+    if (area.value.trim()) all[k] = { job: jobKey, company, question: q, answer: area.value, scope: /** @type {"job"|"all"} */ (scope.value) };
+    else delete all[k];
+    saveDrafts(all);
+  };
+  area.addEventListener("input", save);
+  scope.addEventListener("change", save);
+  return h("li", {}, [
+    h("div", { class: "answer" }, [
+      h("span", { text: q }),
+      area,
+      h("div", { class: "answer-row" }, [
+        h("label", {}, ["Use for ", scope]),
+        h("button", { class: "ghost", "aria-label": "Copy question", onclick: () => copy(q), text: "Copy question" }),
+        sent ? h("span", { class: "sent-note", text: `✓ sent ${ago(sent)} - used from the next run` }) : null,
+      ]),
+    ]),
+  ]);
+}
+
+/** Encrypt answers to the bot's inbox key (ECDH P-256 + HKDF-SHA256 + AES-256-GCM).
+ * @param {string} inboxKey @param {object} payload */
+async function sealForBot(inboxKey, payload) {
+  const inbox = await crypto.subtle.importKey("spki", b64bytes(inboxKey), EC, false, []);
+  const eph = /** @type {CryptoKeyPair} */ (await crypto.subtle.generateKey(EC, true, ["deriveBits"]));
+  const epkRaw = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: inbox }, eph.privateKey, 256);
+  const hk = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: epkRaw, info: enc.encode(ANSWERS_INFO) },
+    hk, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const iv = random(12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode("answers") },
+    key, enc.encode(JSON.stringify(payload))));
+  const sealed = new Uint8Array(12 + ct.length);
+  sealed.set(iv); sealed.set(ct, 12);
+  return { v: 1, epk: bytesB64(epkRaw), ct: bytesB64(sealed) };
+}
+
+/** @param {Draft[]} batch @param {number} n @returns {Promise<{url: string, name: string}>} */
+async function githubLink(batch, n) {
+  const meta = /** @type {Meta} */ (S.meta);
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-");
+  const name = `${meta.answers_path || "dashboard/answers"}/${stamp}-${bytesB64(random(3)).replace(/[^A-Za-z0-9]/g, "x")}-${n}.json`;
+  const file = await sealForBot(/** @type {string} */ (meta.inbox_key), {
+    answers: batch.map((d) => ({ question: d.question, answer: d.answer, job: d.scope === "job" ? d.job : null })),
+    sent: new Date().toISOString(),
+  });
+  const text = JSON.stringify(file) + "\n";
+  return {
+    name,
+    url: `https://github.com/${meta.repo}/new/${encodeURIComponent(meta.branch || "main")}?filename=${encodeURIComponent(name)}`
+      + `&value=${encodeURIComponent(text)}&message=${encodeURIComponent(`Answers for the jobbot (${batch.length})`)}`,
+  };
+}
+
+async function sendAnswers() {
+  const meta = S.meta;
+  const list = Object.values(drafts());
+  if (!meta || !meta.inbox_key || !meta.repo || !list.length) return;
+  // split into files whose GitHub links stay short enough
+  /** @type {Draft[][]} */ const batches = [[]];
+  for (const d of list) {
+    const cur = batches[batches.length - 1];
+    const size = JSON.stringify(cur.concat(d)).length * 1.9 + 600;  // base64 + URL-encoding overhead
+    if (cur.length && size > MAX_URL) batches.push([d]); else cur.push(d);
+  }
+  const links = await Promise.all(batches.map((b, i) => githubLink(b, i + 1)));
+  const box = $("send-links");
+  box.hidden = false;
+  box.replaceChildren(h("span", { class: "muted", text: links.length > 1
+    ? `Commit each file on GitHub (${links.length}). They are encrypted: only the bot can read them.`
+    : "On GitHub, press “Commit changes”. The file is encrypted: only the bot can read it." }),
+    ...links.map((l, i) => h("a", { class: "button primary", href: l.url, target: "_blank", rel: "noopener",
+      text: links.length > 1 ? `Commit file ${i + 1} of ${links.length}` : "Open GitHub to commit" })));
+  window.open(links[0].url, "_blank", "noopener");
+  const sent = sentMap(), now = Date.now();
+  for (const d of list) sent[draftKey(d.job, d.question)] = now;
+  store.set("jobbot.sent", JSON.stringify(sent));
+  saveDrafts({});
+  toast("Answers ready - commit them on GitHub");
+  render();
+}
+
+function updateSendbar() {
+  const n = Object.keys(drafts()).length;
+  const bar = $("sendbar");
+  const canSend = !!(S.meta && S.meta.inbox_key && S.meta.repo);
+  bar.hidden = !S.data || (!n && $("send-links").hidden);
+  $("send-count").textContent = n ? `${n} answer${n > 1 ? "s" : ""} ready` : "";
+  /** @type {HTMLButtonElement} */ ($("send")).disabled = !n || !canSend;
+  /** @type {HTMLButtonElement} */ ($("discard")).hidden = !n;
+}
+
+function renderSaved() {
+  const all = (S.data && S.data.saved) || [];
+  $("saved-wrap").hidden = !all.length;
+  $("saved-count").textContent = `(${all.length})`;
+  const q = /** @type {HTMLInputElement} */ ($("saved-search")).value.trim().toLowerCase();
+  $("saved").replaceChildren(...all.filter((s) => !q || `${s.question} ${s.answer}`.toLowerCase().includes(q)).slice(0, 200)
+    .map((s) => h("li", {}, [h("div", { class: "q", text: s.question }), h("div", { class: "a", text: s.answer }),
+      h("div", { class: "muted", text: s.job ? `Only for ${s.job}` : "Every job asking this" })])));
+}
+
 /* ---------------------------------------------------------------- rendering */
 
 function visibleJobs() {
@@ -361,8 +503,7 @@ function card(j, i, done) {
   const extra = [];
   if (j.questions && j.questions.length) {
     extra.push(h("details", { open: j.status === "needs_answers" }, [h("summary", { text: `${j.questions.length} question${j.questions.length > 1 ? "s" : ""} to answer` }),
-      h("div", {}, [h("ul", { class: "questions" }, j.questions.map((q) => h("li", {}, [q + " ",
-        h("button", { class: "ghost", "aria-label": "Copy question", onclick: () => copy(q), text: "Copy" })])))])]));
+      h("div", {}, [h("ul", { class: "questions" }, j.questions.map((q) => answerBox(j.key, j.company, q)))])]));
   }
   if (j.letter_text) {
     extra.push(h("details", {}, [h("summary", { text: "Cover letter text" }),
@@ -401,6 +542,9 @@ function renderWaiting() {
     h("span", { class: "t" }, [h("strong", { text: w.company }), ` · ${w.title}`]),
     h("span", { class: "muted", text: ago(w.ts * 1000) }),
     safe(w.url) && h("a", { class: "button ghost", href: safe(w.url), target: "_blank", rel: "noopener noreferrer", text: "Open ↗" }),
+    w.questions && w.questions.length ? h("details", { class: "waiting-q" }, [
+      h("summary", { text: `${w.questions.length} question${w.questions.length > 1 ? "s" : ""} to answer` }),
+      h("ul", { class: "questions" }, w.questions.map((q) => answerBox(w.key, w.company, q)))]) : null,
   ])));
 }
 
@@ -417,6 +561,8 @@ function render() {
     list.replaceChildren(...S.visible.map((j, i) => card(j, i, done)));
   }
   renderWaiting();
+  renderSaved();
+  updateSendbar();
 }
 
 /* ---------------------------------------------------------------- unlock / lock */
@@ -442,6 +588,7 @@ function lock() {
   for (const url of S.urls.values()) URL.revokeObjectURL(url);
   S.urls.clear();
   $("list").replaceChildren();
+  $("sendbar").hidden = true;
   $("app").hidden = true;
   $("lock").hidden = false;
   /** @type {HTMLInputElement} */ ($("password")).value = "";
@@ -641,6 +788,9 @@ async function main() {
     S.hideDone = /** @type {HTMLInputElement} */ (e.target).checked; store.set("jobbot.hideDone", S.hideDone ? "1" : "0"); render();
   });
   $("export").addEventListener("click", exportCsv);
+  $("send").addEventListener("click", () => { sendAnswers().catch(() => toast("Could not prepare the answers")); });
+  $("discard").addEventListener("click", () => { if (confirm("Discard the answers you have typed?")) { saveDrafts({}); render(); } });
+  $("saved-search").addEventListener("input", renderSaved);
   document.querySelectorAll("dialog [data-close]").forEach((b) =>
     b.addEventListener("click", () => /** @type {HTMLDialogElement} */ (b.closest("dialog")).close()));
   document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
