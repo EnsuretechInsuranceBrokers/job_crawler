@@ -192,3 +192,25 @@ def test_register_in_the_browser_then_sign_in(browser, tmp_path):
     httpd.shutdown()
     assert not [e for e in errors if "Content Security Policy" in e or "Uncaught" in e], errors
     ctx.close()
+
+
+def test_register_page_closes_as_soon_as_the_account_is_committed(browser, tmp_path):
+    """Before the bot rebuilds the site, a browser that finds the committed registration in the repo
+    must not offer the sign-up form again."""
+    live = tmp_path / "live"
+    _build(tmp_path / "a", None, live)
+    httpd, url = _serve(live)
+    for committed, expect in ((True, "#registered"), (False, "#register-form")):
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        def handler(route, ok=committed):  # (Playwright passes the request as a 2nd argument: keep `ok` keyword-only)
+            if ok:
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(_register_like_the_browser()))
+            else:
+                route.fulfill(status=404, body="404: Not Found")
+        page.route("https://raw.githubusercontent.com/**", lambda route: handler(route))
+        page.goto(url)
+        page.wait_for_selector(f"{expect}:not([hidden])", timeout=20000)
+        assert page.is_hidden("#register-form") if committed else page.is_hidden("#registered")
+        ctx.close()
+    httpd.shutdown()

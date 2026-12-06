@@ -828,6 +828,7 @@ def _apply(context, job, profile, resume_pdf, cfg, llm, dry_run, url, cover, sho
     if not url:
         return Outcome("manual", "site is not auto-appliable")
     page = context.new_page()
+    keep_open = False  # a form waiting for its emailed code stays open (PENDING)
     try:
         filler, unanswered = fill_form(page, url, job, profile, resume_pdf, cfg, llm, cover)
         detail(f"{job.company}: filled {filler.filled} fields, {len(unanswered)} required unanswered")
@@ -851,21 +852,20 @@ def _apply(context, job, profile, resume_pdf, cfg, llm, dry_run, url, cover, sho
         submitted_at = time.time()
         submit.last.click(timeout=10000)
         deadline = time.time() + 30
-        code_tried = False
         while time.time() < deadline:
             page.wait_for_timeout(1500)
             if _captcha(page):
                 return Outcome("captcha", "CAPTCHA challenge after pressing submit", llm_answers=filler.llm_used)
             body = _text(page)
             if VERIFY.search(body) and not CONFIRM.search(body):
-                if code_tried:
-                    from . import mailcode
-                    mailcode.STATS["not_accepted"] = mailcode.STATS.get("not_accepted", 0) + 1
-                if code_tried or not finish_with_emailed_code(page, job, submitted_at):
-                    return Outcome("verification", "site asked for an emailed verification code", llm_answers=filler.llm_used)
-                code_tried = True
-                deadline = time.time() + 30  # wait for the confirmation after the code
-                continue
+                from . import mailcode
+                if mailcode.configured() and len(PENDING) < MAX_PENDING:
+                    # Do not wait here: the email can take minutes. Keep this form open, go on with the
+                    # next jobs, and finish it when its code arrives (resolve_pending, after every job).
+                    PENDING.append({"page": page, "job": job, "since": submitted_at, "llm": filler.llm_used})
+                    keep_open = True
+                    return Outcome("verification", "waiting for the emailed code", llm_answers=filler.llm_used)
+                return Outcome("verification", "site asked for an emailed verification code", llm_answers=filler.llm_used)
             moved = page.url != before_url and re.search(r"confirm|thank|success|submitted", page.url, re.I)
             if moved or (CONFIRM.search(body) and not had_confirm):
                 return Outcome("submitted", "confirmation page seen", llm_answers=filler.llm_used)
@@ -877,12 +877,97 @@ def _apply(context, job, profile, resume_pdf, cfg, llm, dry_run, url, cover, sho
     except Exception as e:  # noqa: BLE001 - message may echo typed values, so keep only the type
         return Outcome("error", type(e).__name__)
     finally:
-        if shot:
+        if shot and not keep_open:
             try:
                 page.screenshot(path=shot, full_page=True, timeout=10000)
             except Exception:  # noqa: BLE001
                 pass
-        page.close()
+        if not keep_open:
+            page.close()
+
+
+# Forms that are waiting for the code their site emailed: kept open while the run goes on.
+PENDING = []
+MAX_PENDING = 12
+MAX_WAIT_MINUTES = 25
+USED_MAIL = set()  # each code email is used once
+
+
+def _finish_pending(p, code):
+    """Type the code into a waiting form, submit, and see whether it went through."""
+    from . import mailcode
+    page = p["page"]
+    try:
+        if not mailcode.enter_code(page, code):
+            mailcode.STATS["no_field"] += 1
+            return Outcome("verification", "the code arrived but the form had no field for it", llm_answers=p["llm"])
+        again = page.get_by_role("button", name=re.compile(r"submit|verify|confirm|continue", re.I))
+        if again.count():
+            again.last.click(timeout=10000)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            page.wait_for_timeout(1500)
+            body = _text(page)
+            if CONFIRM.search(body):
+                mailcode.STATS["entered"] += 1
+                return Outcome("submitted", "confirmed after entering the emailed code", llm_answers=p["llm"])
+        if VERIFY.search(_text(page)):
+            mailcode.STATS["not_accepted"] = mailcode.STATS.get("not_accepted", 0) + 1
+            return Outcome("verification", "the form did not accept the emailed code", llm_answers=p["llm"])
+        mailcode.STATS["entered"] += 1
+        return Outcome("unconfirmed", "emailed code entered; no confirmation seen - check your inbox", llm_answers=p["llm"])
+    except Exception as e:  # noqa: BLE001
+        return Outcome("error", type(e).__name__)
+    finally:
+        try:
+            page.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def resolve_pending(wait=0, poll=15, sleep=time.sleep, now=time.time):
+    """Finish the waiting forms whose codes have arrived. With `wait`, keep checking that long
+    (end of the run). Returns [(job, outcome)] for the forms that are settled now."""
+    from . import mailcode
+    settled = []
+    deadline = now() + wait
+    while PENDING:
+        codes = mailcode.fetch_codes(min(p["since"] for p in PENDING), USED_MAIL)
+        for p in list(PENDING):
+            hit = mailcode.pick([c for c in codes if c[3] not in USED_MAIL], p["job"].company, p["since"],
+                                only_one_waiting=len(PENDING) == 1)
+            if hit:
+                USED_MAIL.add(hit[3])
+                PENDING.remove(p)
+                settled.append((p["job"], _finish_pending(p, hit[2])))
+            elif now() - p["since"] > MAX_WAIT_MINUTES * 60:
+                PENDING.remove(p)
+                mailcode.STATS["no_email"] += 1
+                try:
+                    p["page"].close()
+                except Exception:  # noqa: BLE001
+                    pass
+                settled.append((p["job"], Outcome("verification", f"no code email within {MAX_WAIT_MINUTES} minutes",
+                                                  llm_answers=p["llm"])))
+        if not PENDING or mailcode.STATS.get("login_failed") or now() + poll > deadline:
+            break
+        sleep(poll)
+    return settled
+
+
+def abandon_pending():
+    """End of the run: whatever still waits is left for the user."""
+    from . import mailcode
+    left = []
+    for p in list(PENDING):
+        mailcode.STATS["no_email"] += 1
+        try:
+            p["page"].close()
+        except Exception:  # noqa: BLE001
+            pass
+        left.append((p["job"], Outcome("verification", "no code email before the run ended", llm_answers=p["llm"])))
+    PENDING.clear()
+    return left
 
 
 def label_key(label):

@@ -25,7 +25,7 @@ def run(args):
 
     from . import notify, report
     from .cover import cover_letter
-    from .apply import apply_to, apply_url
+    from .apply import PENDING, abandon_pending, resolve_pending, apply_to, apply_url
     from .config import ROOT, load_config, load_profile
     from .llm import make_llm
     from .match import select
@@ -97,6 +97,19 @@ def run(args):
                                      proxy={"server": proxy} if proxy else None)
         context = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 1600})
         n = 0
+
+        def settle(done):
+            """Record forms that finished (or gave up) waiting for their emailed code."""
+            nonlocal completed
+            for wjob, wout in done:
+                for i, row in enumerate(results):
+                    if row[0].key == wjob.key:
+                        results[i] = (row[0], wout) + tuple(row[2:])
+                completed += wout.status == "submitted"
+                if not dry:
+                    state.record(wjob, wout.status, fingerprint())
+                    state.save()
+
         for job in picks:
             auto_open = completed < target and attempts < max_attempts
             if not auto_open and n_manual >= max_manual:
@@ -159,6 +172,11 @@ def run(args):
                     notify.alert(profile, job, outcome, [x for x in (pdf, letter_pdf) if x], state)
                 if auto:
                     time.sleep(acfg.get("delay_seconds", 20))
+            settle(resolve_pending())  # forms whose emailed code has arrived meanwhile
+        if PENDING:
+            log(f"waiting for {len(PENDING)} emailed code(s) before finishing")
+            settle(resolve_pending(wait=240))
+        settle(abandon_pending())
         browser.close()
 
     counts = {}
