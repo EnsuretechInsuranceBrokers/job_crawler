@@ -71,53 +71,85 @@ def _connect():
     return box
 
 
-def fetch_code(since, company=None, wait=90, poll=6, connect=_connect, sleep=time.sleep):
-    """Wait up to `wait` seconds for a security-code email that arrived after `since` (unix time)
-    and return the code. Prefers a message that names `company`. None when nothing arrives."""
+def _login_failed(e):
+    STATS["login_failed"] += 1
+    if STATS["login_failed"] == 1:
+        log(f"emailed codes: cannot sign in to the mailbox ({type(e).__name__}: "
+            f"{'wrong user or app password' if 'auth' in str(e).lower() or 'credentials' in str(e).lower() else 'connection'}) "
+            "- check the JOBBOT_IMAP_USER / JOBBOT_IMAP_PASSWORD secrets")
+
+
+def fetch_codes(since, seen=(), connect=_connect):
+    """One look at the mailbox: the codes in security-code emails that arrived after `since`,
+    newest first, as (when, lowercased subject + text, code, message id). Messages in `seen`
+    are skipped. A fresh session each time: an open IMAP session may not show mail that arrived
+    after it started (the 6 Dec run found 3 codes and missed 19)."""
     if not configured() and connect is _connect:
-        return None
-    deadline = time.time() + wait
-    day = time.strftime("%d-%b-%Y", time.gmtime(since - 86400))
+        return []
     try:
         box = connect()
-    except Exception as e:  # noqa: BLE001 - wrong password, network: the form simply waits for the user
-        STATS["login_failed"] += 1
-        if STATS["login_failed"] == 1:
-            log(f"emailed codes: cannot sign in to the mailbox ({type(e).__name__}: "
-                f"{'wrong user or app password' if 'auth' in str(e).lower() or 'credentials' in str(e).lower() else 'connection'}) "
-                "- check the JOBBOT_IMAP_USER / JOBBOT_IMAP_PASSWORD secrets")
-        return None
+    except Exception as e:  # noqa: BLE001 - wrong password, network: the forms simply wait for the user
+        _login_failed(e)
+        return []
+    day = time.strftime("%d-%b-%Y", time.gmtime(since - 86400))
+    found = []
     try:
-        while True:
-            found = []
-            for sender in SENDERS:
-                status, data = box.search(None, "SINCE", day, "FROM", f'"{sender}"')
-                ids = data[0].split() if status == "OK" and data and data[0] else []
-                for mid in reversed(ids[-10:]):  # newest first
-                    status, parts = box.fetch(mid, "(BODY.PEEK[])")  # PEEK: never marks as read
-                    if status != "OK" or not parts or not isinstance(parts[0], tuple):
-                        continue
-                    msg = email.message_from_bytes(parts[0][1])
-                    when = email.utils.parsedate_to_datetime(msg.get("Date")).timestamp() if msg.get("Date") else 0
-                    if when < since - 60:
-                        continue
-                    subject = str(make_header(decode_header(msg.get("Subject", ""))))
-                    body = _text(msg)
-                    code = extract_code(body)
-                    if code:
-                        named = bool(company) and company.lower() in (subject + " " + body).lower()
-                        found.append((named, when, code))
-            if found:
-                return max(found)[2]  # the newest, preferring one that names the company
-            if time.time() + poll > deadline:
-                STATS["no_email"] += 1
-                return None
-            sleep(poll)
+        try:
+            box.noop()  # also ask an open session for new mail
+        except Exception:  # noqa: BLE001
+            pass
+        for sender in SENDERS:
+            status, data = box.search(None, "SINCE", day, "FROM", f'"{sender}"')
+            ids = data[0].split() if status == "OK" and data and data[0] else []
+            for mid in reversed(ids[-25:]):  # newest first
+                status, parts = box.fetch(mid, "(BODY.PEEK[])")  # PEEK: never marks as read
+                if status != "OK" or not parts or not isinstance(parts[0], tuple):
+                    continue
+                msg = email.message_from_bytes(parts[0][1])
+                msgid = (msg.get("Message-ID") or "").strip() or f"{sender}:{mid!r}:{msg.get('Date')}"
+                if msgid in seen:
+                    continue
+                when = email.utils.parsedate_to_datetime(msg.get("Date")).timestamp() if msg.get("Date") else 0
+                if when < since - 60:
+                    continue
+                subject = str(make_header(decode_header(msg.get("Subject", ""))))
+                body = _text(msg)
+                code = extract_code(body)
+                if code:
+                    found.append((when, (subject + " " + body).lower(), code, msgid))
     finally:
         try:
             box.logout()
         except Exception:  # noqa: BLE001
             pass
+    return sorted(found, key=lambda f: -f[0])
+
+
+def pick(codes, company, since, only_one_waiting=False):
+    """The code for this application: the newest email after `since` that names the company -
+    or, when this is the only form waiting, the newest one at all. None if nothing fits."""
+    name = (company or "").strip().lower()
+    fresh = [c for c in codes if c[0] >= since - 60]
+    named = [c for c in fresh if name and name in c[1]]
+    if named:
+        return named[0]
+    return fresh[0] if fresh and only_one_waiting else None
+
+
+def fetch_code(since, company=None, wait=90, poll=6, connect=_connect, sleep=time.sleep):
+    """Wait up to `wait` seconds for this application's code (blocking; for the local tools)."""
+    if not configured() and connect is _connect:
+        return None
+    deadline = time.time() + wait
+    while True:
+        hit = pick(fetch_codes(since, (), connect), company, since, only_one_waiting=True)
+        if hit:
+            return hit[2]
+        if STATS["login_failed"] or time.time() + poll > deadline:
+            if not STATS["login_failed"]:
+                STATS["no_email"] += 1
+            return None
+        sleep(poll)
 
 
 def enter_code(page, code):
@@ -127,6 +159,12 @@ def enter_code(page, code):
     if n >= len(code):
         for i, ch in enumerate(code):
             boxes.nth(i).fill(ch, timeout=5000)
+        if "".join(boxes.nth(i).input_value() for i in range(len(code))) != code:
+            # boxes that move the cursor on by themselves: clear them and type the code like a person
+            for i in range(n):
+                boxes.nth(i).fill("", timeout=5000)
+            boxes.nth(0).click(timeout=5000)
+            page.keyboard.type(code, delay=80)
         return True
     single = page.locator('input[name*="code" i]:visible, input[id*="code" i]:visible, '
                           'input[autocomplete="one-time-code"]:visible, input[aria-label*="code" i]:visible')
